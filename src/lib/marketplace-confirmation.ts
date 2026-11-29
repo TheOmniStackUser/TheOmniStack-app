@@ -144,6 +144,27 @@ export async function confirmMarketplaceShipment(
             )
           }
         }
+
+        // Auto-email invoice to customer if enabled (Standard: off)
+        if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+          const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+          await autoSendInvoiceEmailForOrder({
+            orderId: order.id,
+            companyId,
+            invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+            pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+            invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+            integration
+          })
+        }
+      } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
+        const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+        await autoSendInvoiceEmailForOrder({
+          orderId: order.id,
+          companyId,
+          invoiceId: order.invoiceId,
+          integration
+        })
       }
     } catch (invErr) {
       console.warn('[MarketplaceConfirmation] Auto-invoice check warning:', invErr)
@@ -155,6 +176,15 @@ export async function confirmMarketplaceShipment(
       if (downloadInvoice) {
         const { downloadAndSaveMarketplaceInvoice } = await import('@/workers/marketplace-sync')
         await downloadAndSaveMarketplaceInvoice(order.id, companyId, adapter)
+
+        if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+          const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+          await autoSendInvoiceEmailForOrder({
+            orderId: order.id,
+            companyId,
+            integration
+          })
+        }
       }
     } catch (dlErr) {
       console.warn('[MarketplaceConfirmation] Auto-invoice download warning:', dlErr)

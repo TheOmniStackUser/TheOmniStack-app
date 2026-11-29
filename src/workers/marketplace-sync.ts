@@ -796,6 +796,17 @@ export async function syncShippedOrdersInvoices(
                 `${invResult.invoiceNumber}.pdf`
               )
             }
+            if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+              await autoSendInvoiceEmailForOrder({
+                orderId: order.id,
+                companyId,
+                invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+                pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+                invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+                integration
+              })
+            }
           }
         } catch (err) {
           console.error(`[Worker] Failed to generate/download invoice for order ${order.marketplaceOrderId}:`, err)

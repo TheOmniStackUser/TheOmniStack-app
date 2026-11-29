@@ -541,6 +541,29 @@ export async function markOrderAsShippedManuallyAction(
             )
           }
         }
+
+        // Auto-email invoice to customer if enabled (Standard: off)
+        if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+          const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+          await autoSendInvoiceEmailForOrder({
+            orderId: order.id,
+            companyId: auth.activeCompanyId,
+            invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+            pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+            invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+            integration,
+            userId: auth.userId,
+          })
+        }
+      } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
+        const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+        await autoSendInvoiceEmailForOrder({
+          orderId: order.id,
+          companyId: auth.activeCompanyId,
+          invoiceId: order.invoiceId,
+          integration,
+          userId: auth.userId,
+        })
       }
     } catch (invError) {
       console.error(`[Manual-Shipment-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)

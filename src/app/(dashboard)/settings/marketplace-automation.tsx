@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { saveMarketplaceAutomationAction } from '@/app/actions/settings'
-import { RefreshCw, CheckCircle2, CloudUpload, Download, AlertCircle } from 'lucide-react'
+import { RefreshCw, CheckCircle2, CloudUpload, Download, AlertCircle, Mail } from 'lucide-react'
 import { CollapsibleSection } from '@/components/collapsible-section'
 
 type Integration = {
@@ -18,6 +18,7 @@ type MarketplaceMetadata = {
   downloadInvoice?: boolean
   autoCreditNote?: boolean
   autoRefund?: boolean
+  autoEmailInvoice?: boolean
   [key: string]: unknown
 }
 
@@ -48,13 +49,13 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
       return 0
     })
 
-  const handleToggle = async (id: string, field: 'autoInvoice' | 'uploadInvoice' | 'downloadInvoice' | 'autoCreditNote' | 'autoRefund', currentVal: boolean) => {
+  const handleToggle = async (id: string, field: 'autoInvoice' | 'uploadInvoice' | 'downloadInvoice' | 'autoCreditNote' | 'autoRefund' | 'autoEmailInvoice', currentVal: boolean) => {
     const newVal = !currentVal
 
     // Optimistically update local state immediately
     setLocalIntegrations(prev => prev.map(int => {
       if (int.id === id) {
-        if (field === 'downloadInvoice' || field === 'autoCreditNote' || field === 'autoRefund') {
+        if (field === 'downloadInvoice' || field === 'autoCreditNote' || field === 'autoRefund' || field === 'autoEmailInvoice') {
           const currentMetadata = getMarketplaceMetadata(int.metadata)
           return {
             ...int,
@@ -82,20 +83,24 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
       return
     }
 
+    const currentMeta = getMarketplaceMetadata(integration.metadata)
+
     const result = await saveMarketplaceAutomationAction(
       id,
       field === 'autoInvoice' ? newVal : integration.autoInvoice,
       field === 'uploadInvoice' ? newVal : integration.uploadInvoice,
-      field === 'downloadInvoice' ? newVal : !!getMarketplaceMetadata(integration.metadata).downloadInvoice,
-      field === 'autoCreditNote' ? newVal : !!getMarketplaceMetadata(integration.metadata).autoCreditNote,
-      field === 'autoRefund' ? newVal : !!getMarketplaceMetadata(integration.metadata).autoRefund
+      field === 'downloadInvoice' ? newVal : !!currentMeta.downloadInvoice,
+      field === 'autoCreditNote' ? newVal : !!currentMeta.autoCreditNote,
+      field === 'autoRefund' ? newVal : !!currentMeta.autoRefund,
+      (currentMeta.taxRateSource as any) || 'default',
+      field === 'autoEmailInvoice' ? newVal : !!currentMeta.autoEmailInvoice
     )
 
     if (!result.success) {
       // Revert optimistic state on failure
       setLocalIntegrations(prev => prev.map(int => {
         if (int.id === id) {
-          if (field === 'downloadInvoice' || field === 'autoCreditNote' || field === 'autoRefund') {
+          if (field === 'downloadInvoice' || field === 'autoCreditNote' || field === 'autoRefund' || field === 'autoEmailInvoice') {
             const currentMetadata = getMarketplaceMetadata(int.metadata)
             return {
               ...int,
@@ -135,14 +140,17 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
     const integration = localIntegrations.find(i => i.id === id)
     if (!integration) return
 
+    const currentMeta = getMarketplaceMetadata(integration.metadata)
+
     await saveMarketplaceAutomationAction(
       id,
       integration.autoInvoice,
       integration.uploadInvoice,
-      !!getMarketplaceMetadata(integration.metadata).downloadInvoice,
-      !!getMarketplaceMetadata(integration.metadata).autoCreditNote,
-      !!getMarketplaceMetadata(integration.metadata).autoRefund,
-      newSource
+      !!currentMeta.downloadInvoice,
+      !!currentMeta.autoCreditNote,
+      !!currentMeta.autoRefund,
+      newSource,
+      !!currentMeta.autoEmailInvoice
     )
   }
 
@@ -191,6 +199,9 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
               <strong>Auto-Upload:</strong> Sobald die Rechnung erstellt bzw. heruntergeladen wurde, wird sie automatisch an den Marktplatz (z. B. Decathlon, Kaufland, eBay, Amazon) hochgeladen.
             </li>
             <li>
+              <strong>Auto-Mail:</strong> Sendet die fertige PDF-Rechnung nach dem Versand bzw. Labeldruck automatisch per E-Mail direkt an die hinterlegte Kunden-E-Mail-Adresse. <em>(Standard: Deaktiviert)</em>
+            </li>
+            <li>
               <strong>Auto-Erstattung:</strong> Wenn eine Retoure zu einer Bestellung eingeht, wird automatisch eine Erstattung veranlasst. Dabei wird bei Bedarf zuerst die Rechnung erstellt, anschließend eine Gutschrift erzeugt und die Erstattung beim Marktplatz ausgelöst, sofern die Integration dies unterstützt.
             </li>
           </ul>
@@ -211,6 +222,7 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
               const showDownload = cannotCreateInvoice || isMirakl
               const isDownloadActive = downloadInvoice
               const isAutoInvoiceActive = int.autoInvoice
+              const autoEmailInvoice = !!metadata.autoEmailInvoice
 
               return (
                 <div key={int.id} className="p-5 rounded-2xl border border-gray-100 bg-gray-50/30 flex flex-col lg:row md:flex-row md:items-center justify-between gap-6 transition-all hover:bg-gray-50/50">
@@ -283,6 +295,20 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
                       >
                         <CloudUpload size={14} />
                         {loadingId === `${int.id}-uploadInvoice` ? '...' : 'Auto-Upload'}
+                      </button>
+
+                      <button
+                        onClick={() => handleToggle(int.id, 'autoEmailInvoice', autoEmailInvoice)}
+                        disabled={loadingId === `${int.id}-autoEmailInvoice` || (cannotCreateInvoice && !isDownloadActive)}
+                        title="Rechnung nach Versand bzw. Labeldruck automatisch per E-Mail an den Kunden senden"
+                        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+                          autoEmailInvoice 
+                            ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
+                            : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
+                        } ${(cannotCreateInvoice && !isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
+                      >
+                        <Mail size={14} />
+                        {loadingId === `${int.id}-autoEmailInvoice` ? '...' : 'Auto-Mail'}
                       </button>
 
                       <button

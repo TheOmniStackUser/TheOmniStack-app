@@ -165,6 +165,29 @@ export async function generateHermesLabelsAction(orderIds?: string[], parcelClas
                   )
                 }
               }
+
+              // Auto-email invoice to customer if enabled (Standard: off)
+              if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                await autoSendInvoiceEmailForOrder({
+                  orderId: order.id,
+                  companyId: auth.activeCompanyId,
+                  invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+                  pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+                  invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+                  integration,
+                  userId: auth.userId,
+                })
+              }
+            } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
+              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+              await autoSendInvoiceEmailForOrder({
+                orderId: order.id,
+                companyId: auth.activeCompanyId,
+                invoiceId: order.invoiceId,
+                integration,
+                userId: auth.userId,
+              })
             }
           } catch (invError) {
             console.error(`[Hermes-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
@@ -991,6 +1014,29 @@ export async function generateDhlLabelsAction(
                   )
                 }
               }
+
+              // Auto-email invoice to customer if enabled (Standard: off)
+              if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                await autoSendInvoiceEmailForOrder({
+                  orderId: order.id,
+                  companyId: auth.activeCompanyId,
+                  invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+                  pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+                  invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+                  integration,
+                  userId: auth.userId,
+                })
+              }
+            } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
+              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+              await autoSendInvoiceEmailForOrder({
+                orderId: order.id,
+                companyId: auth.activeCompanyId,
+                invoiceId: order.invoiceId,
+                integration,
+                userId: auth.userId,
+              })
             }
           } catch (invError) {
             console.error(`[DHL-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
@@ -1683,6 +1729,29 @@ export async function generateDpdLabelsAction(
                   )
                 }
               }
+
+              // Auto-email invoice to customer if enabled (Standard: off)
+              if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                await autoSendInvoiceEmailForOrder({
+                  orderId: order.id,
+                  companyId: auth.activeCompanyId,
+                  invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+                  pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+                  invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+                  integration,
+                  userId: auth.userId,
+                })
+              }
+            } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
+              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+              await autoSendInvoiceEmailForOrder({
+                orderId: order.id,
+                companyId: auth.activeCompanyId,
+                invoiceId: order.invoiceId,
+                integration,
+                userId: auth.userId,
+              })
             }
           } catch (invError) {
             console.error(`[DPD-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)

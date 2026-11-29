@@ -303,7 +303,8 @@ export async function saveMarketplaceAutomationAction(
   downloadInvoice?: boolean,
   autoCreditNote?: boolean,
   autoRefund?: boolean,
-  taxRateSource?: 'platform' | 'product' | 'default'
+  taxRateSource?: 'platform' | 'product' | 'default',
+  autoEmailInvoice?: boolean
 ) {
   const auth = await requireAuth()
   const { marketplaceIntegrations } = await import('@/db/schema/integrations')
@@ -345,7 +346,8 @@ export async function saveMarketplaceAutomationAction(
       ...(downloadInvoice !== undefined ? { downloadInvoice } : {}),
       ...(autoCreditNote !== undefined ? { autoCreditNote } : {}),
       ...(autoRefund !== undefined ? { autoRefund } : {}),
-      ...(taxRateSource !== undefined ? { taxRateSource } : {})
+      ...(taxRateSource !== undefined ? { taxRateSource } : {}),
+      ...(autoEmailInvoice !== undefined ? { autoEmailInvoice } : {})
     }
 
     await db.update(marketplaceIntegrations)
