@@ -16,6 +16,7 @@ import type { DpdConfig } from '@/adapters/shipping/dpd'
 import { OttoRefundModal } from '@/components/orders/OttoRefundModal'
 import { DecathlonRefundModal } from '@/components/orders/DecathlonRefundModal'
 import { SplitOrderModal } from '@/components/orders/SplitOrderModal'
+import { CancelOrderModal } from '@/components/orders/CancelOrderModal'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { getMarketplaceShippingInfo } from '@/lib/order-dates'
 import { getOrderDisplayNumber } from '@/lib/order-number'
@@ -590,6 +591,7 @@ export function OrdersTable({
   const [showOttoRefundModal, setShowOttoRefundModal] = useState<OrderWithItems | null>(null)
   const [showDecathlonRefundModal, setShowDecathlonRefundModal] = useState<OrderWithItems | null>(null)
   const [splitOrderModal, setSplitOrderModal] = useState<OrderWithItems | null>(null)
+  const [cancelOrderModal, setCancelOrderModal] = useState<OrderWithItems | null>(null)
   const [manualTrackingNumber, setManualTrackingNumber] = useState('')
   const [manualReturnTrackingNumber, setManualReturnTrackingNumber] = useState('')
   const [manualCarrier, setManualCarrier] = useState('DHL')
@@ -3435,6 +3437,21 @@ const filteredOrders = orders;
 
                               <div className="border-t border-slate-100 my-1"></div>
 
+                              {order.status !== 'cancelled' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuOrderId(null)
+                                    setMenuPosition(null)
+                                    setCancelOrderModal(order)
+                                  }}
+                                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap"
+                                >
+                                  <XCircle className="w-4 h-4 text-red-500" />
+                                  Bestellung stornieren
+                                </button>
+                              )}
+
                               {/* 8. Bestellung archivieren / wiederherstellen */}
                               {order.isArchived ? (
                                 <button
@@ -4298,6 +4315,16 @@ const filteredOrders = orders;
                                   </svg>
                                   Bestellung erstatten
                                 </button>
+                                {order.status !== 'cancelled' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCancelOrderModal(order)}
+                                    className="text-sm text-red-600 hover:text-red-800 font-medium px-3 py-1.5 border border-red-200 hover:bg-red-50 rounded-md transition-colors flex items-center gap-2"
+                                  >
+                                    <XCircle className="w-4 h-4 text-red-500" />
+                                    Bestellung stornieren
+                                  </button>
+                                )}
                                 {order.isArchived ? (
                                   <button
                                     onClick={() => handleUnarchive(order.id)}
@@ -5909,6 +5936,19 @@ const filteredOrders = orders;
           order={splitOrderModal}
           isOpen={!!splitOrderModal}
           onClose={() => setSplitOrderModal(null)}
+          onSuccess={(res) => {
+            showToast(res.message, 'success')
+            router.refresh()
+          }}
+        />
+      )}
+
+      {/* Cancel Order Modal */}
+      {cancelOrderModal && (
+        <CancelOrderModal
+          order={cancelOrderModal}
+          isOpen={!!cancelOrderModal}
+          onClose={() => setCancelOrderModal(null)}
           onSuccess={(res) => {
             showToast(res.message, 'success')
             router.refresh()

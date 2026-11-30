@@ -685,6 +685,66 @@ export class OttoAdapter implements MarketplaceAdapter {
     }
   }
 
+  async cancelOrder(
+    marketplaceOrderId: string,
+    rawOrderPayload?: unknown,
+    items?: { sku?: string | null; quantity?: number | string }[],
+    reason?: string
+  ): Promise<{ success: boolean; message?: string }> {
+    console.log(`[OttoAdapter] Cancelling order ${marketplaceOrderId}...`)
+    try {
+      const accessToken = await this.getAccessToken()
+      const ottoOrder = (rawOrderPayload as any)
+      const salesOrderId = ottoOrder?.salesOrderId || (rawOrderPayload as any)?.originalMarketplaceOrderId || marketplaceOrderId.replace(/-\d+$/, '')
+
+      // Check if position items are specified or if whole order / sub-order is cancelled
+      let positionItemIdsToCancel: string[] = []
+      if (ottoOrder && Array.isArray(ottoOrder.positionItems)) {
+        if (items && items.length > 0) {
+          const itemSkus = items.map(i => i.sku?.toLowerCase()).filter(Boolean)
+          const matched = ottoOrder.positionItems.filter((pi: any) =>
+            itemSkus.includes(pi.product?.sku?.toLowerCase()) ||
+            itemSkus.includes(pi.product?.articleNumber?.toLowerCase())
+          )
+          positionItemIdsToCancel = matched.map((pi: any) => pi.positionItemId).filter(Boolean)
+        } else {
+          positionItemIdsToCancel = ottoOrder.positionItems.map((pi: any) => pi.positionItemId).filter(Boolean)
+        }
+      }
+
+      let url = `${this.baseUrl}/v4/orders/${salesOrderId}/cancellation`
+      if (positionItemIdsToCancel.length === 1) {
+        url = `${this.baseUrl}/v4/orders/${salesOrderId}/positionItems/${positionItemIdsToCancel[0]}/cancellation`
+      }
+
+      console.log(`[OttoAdapter] Sending cancellation request to: ${url}`)
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${accessToken}`,
+          'Accept': 'application/json'
+        }
+      })
+
+      if (res.status === 202 || res.status === 200 || res.status === 204) {
+        console.log(`[OttoAdapter] Successfully submitted cancellation for ${salesOrderId}`)
+        return { success: true, message: 'Bestellung erfolgreich bei OTTO storniert.' }
+      }
+
+      const errText = await res.text()
+      // If 409 Conflict because already cancelled or processed
+      if (res.status === 409 || errText.toLowerCase().includes('already') || errText.toLowerCase().includes('cancelled') || errText.toLowerCase().includes('nicht mehr stornierbar')) {
+        console.log(`[OttoAdapter] Order or position items were already cancelled or processed on OTTO: ${errText}`)
+        return { success: true, message: 'Bestellung war bereits bei OTTO storniert.' }
+      }
+
+      throw new Error(`Otto cancellation API returned ${res.status}: ${errText}`)
+    } catch (err: any) {
+      console.error(`[OttoAdapter] Error cancelling order:`, err)
+      return { success: false, message: err.message || 'Fehler beim Stornieren bei OTTO.' }
+    }
+  }
+
   async refundOrder(
     marketplaceOrderId: string,
     refundItems: { sku: string; quantity: number }[],

@@ -1034,6 +1034,118 @@ export async function refundOrderPartialAction(orderId: string, itemsToRefund: {
   }
 }
 
+export async function cancelOrderAction(
+  orderId: string,
+  options?: {
+    reason?: string
+    syncToMarketplace?: boolean
+    cancelInvoice?: boolean
+  }
+) {
+  try {
+    const auth = await requireAuth()
+
+    const order = await db.query.orders.findFirst({
+      where: and(
+        eq(orders.id, orderId),
+        eq(orders.companyId, auth.activeCompanyId)
+      ),
+      with: { items: true }
+    })
+
+    if (!order) {
+      return { error: 'Bestellung nicht gefunden.' }
+    }
+
+    if (order.status === 'cancelled') {
+      return { error: 'Bestellung ist bereits storniert.' }
+    }
+
+    const reason = options?.reason || 'Auf Kundenwunsch storniert'
+    const syncToMarketplace = options?.syncToMarketplace !== false
+    let marketplaceMessage = ''
+
+    if (syncToMarketplace) {
+      const { marketplaceIntegrations } = await import('@/db/schema/integrations')
+      const activeIntegrations = await db
+        .select()
+        .from(marketplaceIntegrations)
+        .where(
+          and(
+            eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+            eq(marketplaceIntegrations.isActive, true)
+          )
+        )
+
+      const integration = activeIntegrations.find(i => {
+        if (i.type === order.marketplace) return true
+        if (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') return true
+        if (i.type === 'mirakl_custom') {
+          const customName = (i.metadata as any)?.customName || ''
+          return customName.toLowerCase() === order.marketplace.toLowerCase()
+        }
+        return false
+      })
+
+      if (integration) {
+        const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
+        const adapter = getAdapterForIntegration(integration)
+        if (adapter && adapter.cancelOrder) {
+          const cancelResult = await adapter.cancelOrder(
+            order.marketplaceOrderId,
+            order.rawPayload,
+            order.items?.map(i => ({ sku: i.sku ?? undefined, quantity: Number(i.quantity) || 1 })) || [],
+            reason
+          )
+          if (cancelResult && cancelResult.message) {
+            marketplaceMessage = ` (${cancelResult.message})`
+          }
+        }
+      }
+    }
+
+    // Optionally cancel linked invoice if exists
+    if (options?.cancelInvoice && order.invoiceId) {
+      try {
+        const { cancelInvoiceAction } = await import('@/app/actions/invoices')
+        const invRes = await cancelInvoiceAction(order.invoiceId)
+        if (invRes && (invRes as any).success) {
+          marketplaceMessage += ' (Rechnung wurde storniert)'
+        }
+      } catch (invErr: any) {
+        console.error('Failed to cancel linked invoice:', invErr)
+      }
+    }
+
+    const currentNotes = order.notes ? `${order.notes} | ` : ''
+    const cancellationNote = `${currentNotes}[Storniert am ${new Date().toLocaleDateString('de-DE')}: ${reason}${marketplaceMessage}]`
+
+    await db
+      .update(orders)
+      .set({
+        status: 'cancelled',
+        notes: cancellationNote,
+        updatedAt: new Date()
+      })
+      .where(
+        and(
+          eq(orders.id, orderId),
+          eq(orders.companyId, auth.activeCompanyId)
+        )
+      )
+
+    revalidatePath('/orders')
+
+    return {
+      success: true,
+      message: `Bestellung ${order.marketplaceOrderId} erfolgreich storniert.${marketplaceMessage}`
+    }
+  } catch (error: any) {
+    console.error('Error cancelling order:', error)
+    return { error: error.message || 'Fehler beim Stornieren der Bestellung.' }
+  }
+}
+
 export interface SplitOrderItemInput {
   itemId: string
   splitQuantity: number

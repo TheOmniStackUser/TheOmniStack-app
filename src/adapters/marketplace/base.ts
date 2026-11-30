@@ -158,6 +158,16 @@ export interface MarketplaceAdapter {
 
 
   /**
+   * Cancels an order or items on the marketplace (e.g. unfulfilled pre-orders or cancellations).
+   */
+  cancelOrder?(
+    marketplaceOrderId: string,
+    rawOrderPayload?: unknown,
+    items?: { sku?: string | null; quantity?: number | string }[],
+    reason?: string
+  ): Promise<{ success: boolean; message?: string }>
+
+  /**
    * Fetch products from the marketplace for inventory mapping.
    */
   fetchProducts?(
