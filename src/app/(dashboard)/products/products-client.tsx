@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo, useEffect } from 'react'
+import React, { useState, useMemo, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { Package, Search, ChevronUp, ChevronDown, ChevronRight, Scale, MapPin, Tag, FileText, Barcode, ExternalLink, Trash2, Building2, X, Loader2, Copy, MoreHorizontal, GitMerge, CheckCircle2, RotateCcw, Filter, Palette, Check, CalendarClock } from 'lucide-react'
 import { DeleteProductButton } from './delete-button'
@@ -91,13 +91,29 @@ function StockEditor({ product, onToast }: { product: Product; onToast?: (messag
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.currentStock || '0')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.currentStock || '0')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.currentStock, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.currentStock || '0')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.currentStock])
 
   const handleSave = async () => {
     let numericValue = Number(value)
@@ -138,55 +154,68 @@ function StockEditor({ product, onToast }: { product: Product; onToast?: (messag
     }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Bestand bearbeiten"
-      >
-        <div className={`w-2 h-2 rounded-full ${Number(product.currentStock) > 0 ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-        <span className="font-semibold text-slate-700 border-b border-slate-300 border-dashed whitespace-nowrap">{product.currentStock}</span>
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input
-        autoFocus
-        type="number"
-        min="0"
-        value={value} onChange={e => setValue(e.target.value)}
-        onKeyDown={handleKeyDown}
-        disabled={isSaving}
-        className="w-20 px-2 py-1 text-sm border border-cyan-400 focus:ring-2 focus:ring-cyan-500/50 outline-none rounded font-semibold text-slate-900 bg-white"
-      />
-      <button
-        onClick={handleSave}
-        disabled={isSaving}
-        className="p-1.5 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center"
-        title="Speichern"
-      >
-        {isSaving ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-        )}
-      </button>
-      <button
-        onClick={() => { setValue(product.currentStock || '0'); setIsEditing(false); }}
-        disabled={isSaving}
-        className="p-1.5 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50"
-        title="Abbrechen"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
+    <div className="relative inline-block">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Bestand bearbeiten"
+        >
+          <div className={`w-2 h-2 rounded-full ${Number(product.currentStock) > 0 ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+          <span className="font-semibold text-slate-700 border-b border-slate-300 border-dashed whitespace-nowrap">{product.currentStock}</span>
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 font-semibold whitespace-nowrap">
+            {product.currentStock}
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="number"
+              min="0"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              className="w-16 px-2 py-1 text-sm border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-semibold text-slate-900 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center shrink-0 shadow-sm"
+              title="Speichern"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setValue(product.currentStock || '0'); setIsEditing(false); }}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50 shrink-0"
+              title="Abbrechen"
+            >
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -196,13 +225,29 @@ function PriceEditor({ product, onToast }: { product: Product; onToast?: (messag
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.price ? Number(product.price).toFixed(2) : '0.00')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.price ? Number(product.price).toFixed(2) : '0.00')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.price, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.price ? Number(product.price).toFixed(2) : '0.00')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.price])
 
   const handleSave = async () => {
     let numericValue = Number(value.replace(',', '.'))
@@ -231,33 +276,74 @@ function PriceEditor({ product, onToast }: { product: Product; onToast?: (messag
     if (e.key === 'Escape') { setValue(product.price ? Number(product.price).toFixed(2) : '0.00'); setIsEditing(false) }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Standard Preis bearbeiten"
-      >
-        <span className="font-semibold text-slate-700 border-b border-slate-300 border-dashed whitespace-nowrap">{Number(product.price || 0).toFixed(2)} €</span>
-        {product.taxRate && Math.round(parseFloat(product.taxRate) * 100) !== 19 && (
-          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-            {Number((parseFloat(product.taxRate) * 100).toFixed(0))}%
-          </span>
-        )}
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input autoFocus type="number" step="0.01" min="0" value={value} onChange={e => setValue(e.target.value)} onKeyDown={handleKeyDown} disabled={isSaving} className="w-24 px-2 py-1 text-sm border border-cyan-400 focus:ring-2 focus:ring-cyan-500/50 outline-none rounded font-semibold text-slate-900 bg-white" />
-      <button onClick={handleSave} disabled={isSaving} className="p-1.5 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors flex items-center justify-center"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></button>
-      <button onClick={() => { setValue(product.price ? Number(product.price).toFixed(2) : '0.00'); setIsEditing(false); }} disabled={isSaving} className="p-1.5 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors"><X className="w-3.5 h-3.5" /></button>
+    <div className="relative inline-block">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Standard Preis bearbeiten"
+        >
+          <span className="font-semibold text-slate-700 border-b border-slate-300 border-dashed whitespace-nowrap">{Number(product.price || 0).toFixed(2)} €</span>
+          {product.taxRate && Math.round(parseFloat(product.taxRate) * 100) !== 19 && (
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+              {Number((parseFloat(product.taxRate) * 100).toFixed(0))}%
+            </span>
+          )}
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 font-semibold whitespace-nowrap">
+            {Number(product.price || 0).toFixed(2)} €
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="number"
+              step="0.01"
+              min="0"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              className="w-20 px-2 py-1 text-sm border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-semibold text-slate-900 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+            <span className="text-xs font-bold text-slate-500">€</span>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center shrink-0 shadow-sm"
+              title="Speichern"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setValue(product.price ? Number(product.price).toFixed(2) : '0.00'); setIsEditing(false); }}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50 shrink-0"
+              title="Abbrechen"
+            >
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -267,13 +353,29 @@ function PurchasePriceEditor({ product, onToast }: { product: Product; onToast?:
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.purchasePrice ? Number(product.purchasePrice).toFixed(2) : '')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.purchasePrice ? Number(product.purchasePrice).toFixed(2) : '')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.purchasePrice, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.purchasePrice ? Number(product.purchasePrice).toFixed(2) : '')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.purchasePrice])
 
   const handleSave = async () => {
     const trimmed = value.trim().replace(',', '.')
@@ -314,30 +416,72 @@ function PurchasePriceEditor({ product, onToast }: { product: Product; onToast?:
     }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Einkaufspreis bearbeiten"
-      >
-        <span className={`font-semibold border-b border-dashed whitespace-nowrap ${product.purchasePrice ? 'text-slate-700 border-slate-300' : 'text-slate-400 border-slate-200'}`}>
-          {product.purchasePrice ? `${Number(product.purchasePrice).toFixed(2)} €` : '-'}
-        </span>
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input autoFocus type="number" step="0.01" min="0" value={value} onChange={e => setValue(e.target.value)} onKeyDown={handleKeyDown} disabled={isSaving} placeholder="0.00" className="w-24 px-2 py-1 text-sm border border-cyan-400 focus:ring-2 focus:ring-cyan-500/50 outline-none rounded font-semibold text-slate-900 placeholder:text-slate-500 bg-white" />
-      <button onClick={handleSave} disabled={isSaving} className="p-1.5 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors flex items-center justify-center"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></button>
-      <button onClick={() => { setValue(product.purchasePrice ? Number(product.purchasePrice).toFixed(2) : ''); setIsEditing(false); }} disabled={isSaving} className="p-1.5 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors"><X className="w-3.5 h-3.5" /></button>
+    <div className="relative inline-block">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Einkaufspreis bearbeiten"
+        >
+          <span className={`font-semibold border-b border-dashed whitespace-nowrap ${product.purchasePrice ? 'text-slate-700 border-slate-300' : 'text-slate-400 border-slate-200'}`}>
+            {product.purchasePrice ? `${Number(product.purchasePrice).toFixed(2)} €` : '-'}
+          </span>
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 font-semibold whitespace-nowrap">
+            {product.purchasePrice ? `${Number(product.purchasePrice).toFixed(2)} €` : '-'}
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="number"
+              step="0.01"
+              min="0"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              placeholder="0.00"
+              className="w-20 px-2 py-1 text-sm border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-semibold text-slate-900 placeholder:text-slate-500 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+            <span className="text-xs font-bold text-slate-500">€</span>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center shrink-0 shadow-sm"
+              title="Speichern"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setValue(product.purchasePrice ? Number(product.purchasePrice).toFixed(2) : ''); setIsEditing(false); }}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50 shrink-0"
+              title="Abbrechen"
+            >
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -347,13 +491,29 @@ function MsrpEditor({ product, onToast }: { product: Product; onToast?: (message
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.msrp ? Number(product.msrp).toFixed(2) : '0.00')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.msrp ? Number(product.msrp).toFixed(2) : '0.00')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.msrp, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.msrp ? Number(product.msrp).toFixed(2) : '0.00')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.msrp])
 
   const handleSave = async () => {
     let numericValue = Number(value.replace(',', '.'))
@@ -393,55 +553,69 @@ function MsrpEditor({ product, onToast }: { product: Product; onToast?: (message
     }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Preis bearbeiten"
-      >
-        <span className="font-semibold text-slate-700 border-b border-slate-300 border-dashed whitespace-nowrap">{Number(product.msrp || 0).toFixed(2)} €</span>
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input
-        autoFocus
-        type="number"
-        step="0.01"
-        min="0"
-        value={value} onChange={e => setValue(e.target.value)}
-        onKeyDown={handleKeyDown}
-        disabled={isSaving}
-        className="w-24 px-2 py-1 text-sm border border-cyan-400 focus:ring-2 focus:ring-cyan-500/50 outline-none rounded font-semibold text-slate-900 bg-white"
-      />
-      <button
-        onClick={handleSave}
-        disabled={isSaving}
-        className="p-1.5 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center"
-        title="Speichern"
-      >
-        {isSaving ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-        )}
-      </button>
-      <button
-        onClick={() => { setValue(product.msrp ? Number(product.msrp).toFixed(2) : '0.00'); setIsEditing(false); }}
-        disabled={isSaving}
-        className="p-1.5 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50"
-        title="Abbrechen"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
+    <div className="relative inline-block">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="UVP bearbeiten"
+        >
+          <span className="font-semibold text-slate-700 border-b border-slate-300 border-dashed whitespace-nowrap">{Number(product.msrp || 0).toFixed(2)} €</span>
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 font-semibold whitespace-nowrap">
+            {Number(product.msrp || 0).toFixed(2)} €
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="number"
+              step="0.01"
+              min="0"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              className="w-20 px-2 py-1 text-sm border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-semibold text-slate-900 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+            <span className="text-xs font-bold text-slate-500">€</span>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center shrink-0 shadow-sm"
+              title="Speichern"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setValue(product.msrp ? Number(product.msrp).toFixed(2) : '0.00'); setIsEditing(false); }}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50 shrink-0"
+              title="Abbrechen"
+            >
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -451,13 +625,29 @@ function ReducedPriceEditor({ product, onToast }: { product: Product; onToast?: 
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.reducedPrice ? Number(product.reducedPrice).toFixed(2) : '')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.reducedPrice ? Number(product.reducedPrice).toFixed(2) : '')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.reducedPrice, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.reducedPrice ? Number(product.reducedPrice).toFixed(2) : '')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.reducedPrice])
 
   const handleSave = async () => {
     let numericValue = value.trim() === '' ? 0 : Number(value.replace(',', '.'))
@@ -497,56 +687,70 @@ function ReducedPriceEditor({ product, onToast }: { product: Product; onToast?: 
     }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Aktionspreis bearbeiten"
-      >
-        <span className="font-semibold text-rose-600 border-b border-rose-200 border-dashed whitespace-nowrap">{product.reducedPrice ? Number(product.reducedPrice).toFixed(2) + ' €' : '-'}</span>
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input
-        autoFocus
-        type="number"
-        step="0.01"
-        min="0"
-        value={value} onChange={e => setValue(e.target.value)}
-        onKeyDown={handleKeyDown}
-        disabled={isSaving}
-        placeholder="0.00"
-        className="w-24 px-2 py-1 text-sm border border-rose-400 focus:ring-2 focus:ring-rose-500/50 outline-none rounded font-semibold text-rose-600 bg-white"
-      />
-      <button
-        onClick={handleSave}
-        disabled={isSaving}
-        className="p-1.5 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center"
-        title="Speichern"
-      >
-        {isSaving ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-        )}
-      </button>
-      <button
-        onClick={() => { setValue(product.reducedPrice ? Number(product.reducedPrice).toFixed(2) : ''); setIsEditing(false); }}
-        disabled={isSaving}
-        className="p-1.5 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50"
-        title="Abbrechen"
-      >
-        <X className="w-3.5 h-3.5" />
-      </button>
+    <div className="relative inline-block">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Aktionspreis bearbeiten"
+        >
+          <span className="font-semibold text-rose-600 border-b border-rose-200 border-dashed whitespace-nowrap">{product.reducedPrice ? Number(product.reducedPrice).toFixed(2) + ' €' : '-'}</span>
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 font-semibold whitespace-nowrap">
+            {product.reducedPrice ? Number(product.reducedPrice).toFixed(2) + ' €' : '-'}
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-rose-400 ring-2 ring-rose-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="number"
+              step="0.01"
+              min="0"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              placeholder="0.00"
+              className="w-20 px-2 py-1 text-sm border border-slate-200 focus:border-rose-500 focus:ring-1 focus:ring-rose-500 outline-none rounded font-semibold text-rose-600 placeholder:text-slate-400 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+            <span className="text-xs font-bold text-slate-500">€</span>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors disabled:opacity-50 flex items-center justify-center shrink-0 shadow-sm"
+              title="Speichern"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setValue(product.reducedPrice ? Number(product.reducedPrice).toFixed(2) : ''); setIsEditing(false); }}
+              disabled={isSaving}
+              className="p-1.5 rounded-md bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors disabled:opacity-50 shrink-0"
+              title="Abbrechen"
+            >
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -567,6 +771,7 @@ function ReducedPriceDatesEditor({ product, onToast }: { product: Product; onToa
   const [startValue, setStartValue] = useState(formatDateForInput(product.saleStartDate))
   const [endValue, setEndValue] = useState(formatDateForInput(product.saleEndDate))
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
   const router = useRouter()
 
   useEffect(() => {
@@ -575,6 +780,17 @@ function ReducedPriceDatesEditor({ product, onToast }: { product: Product; onToa
       setEndValue(formatDateForInput(product.saleEndDate))
     }
   }, [product.saleStartDate, product.saleEndDate, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing])
 
   const handleSave = async () => {
     setIsSaving(true)
@@ -610,52 +826,61 @@ function ReducedPriceDatesEditor({ product, onToast }: { product: Product; onToa
     return `${s} - ${e}`
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Aktionszeitraum bearbeiten"
-      >
-        <span className="text-xs font-medium text-slate-500 border-b border-slate-300 border-dashed whitespace-nowrap">{displayString()}</span>
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex flex-col gap-1.5 bg-white p-2 rounded-lg border border-slate-200 shadow-sm" onClick={e => e.stopPropagation()}>
-      <div className="flex items-center gap-2">
-        <label className="text-[10px] font-bold text-slate-500 uppercase w-8">Von</label>
-        <input
-          autoFocus
-          type="date"
-          value={startValue}
-          onChange={e => setStartValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={isSaving}
-          className="w-28 px-2 py-1 text-xs border border-slate-300 focus:border-cyan-500 outline-none rounded text-slate-700 bg-white"
-        />
-      </div>
-      <div className="flex items-center gap-2">
-        <label className="text-[10px] font-bold text-slate-500 uppercase w-8">Bis</label>
-        <input
-          type="date"
-          value={endValue}
-          onChange={e => setEndValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={isSaving}
-          className="w-28 px-2 py-1 text-xs border border-slate-300 focus:border-cyan-500 outline-none rounded text-slate-700 bg-white"
-        />
-      </div>
-      <div className="flex justify-end gap-1 mt-1">
-        <button onClick={() => { setStartValue(''); setEndValue(''); setIsEditing(false); }} className="px-2 py-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 text-xs">Abbrechen</button>
-        <button onClick={handleSave} className="px-2 py-1 rounded bg-cyan-100 text-cyan-700 hover:bg-cyan-200 text-xs font-semibold">Speichern</button>
-      </div>
+    <div className="relative inline-block">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-2 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Aktionszeitraum bearbeiten"
+        >
+          <span className="text-xs font-medium text-slate-500 border-b border-slate-300 border-dashed whitespace-nowrap">{displayString()}</span>
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 text-xs font-medium whitespace-nowrap">
+            {displayString()}
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-1.5 bg-white p-2.5 rounded-xl shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap" 
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2">
+              <label className="text-[10px] font-bold text-slate-500 uppercase w-8">Von</label>
+              <input
+                autoFocus
+                type="date"
+                value={startValue}
+                onChange={e => setStartValue(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={isSaving}
+                className="w-28 px-2 py-1 text-xs border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-medium text-slate-900 bg-white"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-[10px] font-bold text-slate-500 uppercase w-8">Bis</label>
+              <input
+                type="date"
+                value={endValue}
+                onChange={e => setEndValue(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={isSaving}
+                className="w-28 px-2 py-1 text-xs border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-medium text-slate-900 bg-white"
+              />
+            </div>
+            <div className="flex justify-end gap-1.5 mt-1">
+              <button onClick={() => { setStartValue(''); setEndValue(''); setIsEditing(false); }} className="px-2 py-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 text-xs font-medium">Abbrechen</button>
+              <button onClick={handleSave} className="px-2 py-1 rounded bg-cyan-600 text-white hover:bg-cyan-700 text-xs font-semibold shadow-sm">Speichern</button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -664,13 +889,29 @@ function ColorEditor({ product, onToast }: { product: Product; onToast?: (messag
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.color || '')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.color || '')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.color, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.color || '')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.color])
 
   const handleSave = async () => {
     const trimmed = value.trim()
@@ -702,49 +943,59 @@ function ColorEditor({ product, onToast }: { product: Product; onToast?: (messag
     }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit max-w-full"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Farbe bearbeiten"
-      >
-        {product.color ? (
-          <span className="text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md truncate max-w-[120px]">
-            {product.color}
-          </span>
-        ) : (
-          <span className="text-xs text-slate-400 italic border-b border-slate-300 border-dashed">
-            -
-          </span>
-        )}
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input
-        autoFocus
-        type="text"
-        value={value}
-        onChange={e => setValue(e.target.value)}
-        onKeyDown={handleKeyDown}
-        disabled={isSaving}
-        placeholder="Farbe"
-        className="w-24 px-2 py-1 text-xs border border-cyan-400 focus:ring-2 focus:ring-cyan-500/50 outline-none rounded font-semibold text-slate-900 placeholder:text-slate-500 bg-white"
-      />
-      <button onClick={handleSave} disabled={isSaving} className="p-1 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors flex items-center justify-center shrink-0" title="Speichern">
-        {isSaving ? <Loader2 className="w-3 animate-spin" /> : <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>}
-      </button>
-      <button onClick={() => { setValue(product.color || ''); setIsEditing(false); }} disabled={isSaving} className="p-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors shrink-0" title="Abbrechen">
-        <X className="w-3 h-3" />
-      </button>
+    <div className="relative inline-block max-w-full">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit max-w-full"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Farbe bearbeiten"
+        >
+          {product.color ? (
+            <span className="text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md truncate max-w-[120px]">
+              {product.color}
+            </span>
+          ) : (
+            <span className="text-xs text-slate-400 italic border-b border-slate-300 border-dashed">
+              -
+            </span>
+          )}
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 text-xs font-semibold whitespace-nowrap">
+            {product.color || '-'}
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="text"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              placeholder="Farbe"
+              className="w-24 px-2 py-1 text-xs border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-semibold text-slate-900 placeholder:text-slate-500 bg-white"
+            />
+            <button onClick={handleSave} disabled={isSaving} className="p-1 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors flex items-center justify-center shrink-0 shadow-sm" title="Speichern">
+              {isSaving ? <Loader2 className="w-3 animate-spin" /> : <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+            </button>
+            <button onClick={() => { setValue(product.color || ''); setIsEditing(false); }} disabled={isSaving} className="p-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors shrink-0" title="Abbrechen">
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -753,13 +1004,29 @@ function SizeEditor({ product, onToast }: { product: Product; onToast?: (message
   const [isEditing, setIsEditing] = useState(false)
   const [value, setValue] = useState(product.size || '')
   const [isSaving, setIsSaving] = useState(false)
+  const editorRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
   const router = useRouter()
 
   useEffect(() => {
     if (!isEditing) {
       setValue(product.size || '')
+    } else {
+      setTimeout(() => inputRef.current?.select(), 20)
     }
   }, [product.size, isEditing])
+
+  useEffect(() => {
+    if (!isEditing) return
+    const handleClickOutside = (e: MouseEvent) => {
+      if (editorRef.current && !editorRef.current.contains(e.target as Node)) {
+        setValue(product.size || '')
+        setIsEditing(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [isEditing, product.size])
 
   const handleSave = async () => {
     const trimmed = value.trim()
@@ -791,49 +1058,59 @@ function SizeEditor({ product, onToast }: { product: Product; onToast?: (message
     }
   }
 
-  if (!isEditing) {
-    return (
-      <div 
-        className="flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit max-w-full"
-        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
-        title="Größe bearbeiten"
-      >
-        {product.size ? (
-          <span className="font-mono text-xs font-bold text-slate-800 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
-            {product.size}
-          </span>
-        ) : (
-          <span className="text-xs text-slate-400 italic border-b border-slate-300 border-dashed">
-            -
-          </span>
-        )}
-        {isSaving ? (
-          <Loader2 className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
-        ) : (
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
-        )}
-      </div>
-    )
-  }
-
   return (
-    <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
-      <input
-        autoFocus
-        type="text"
-        value={value}
-        onChange={e => setValue(e.target.value)}
-        onKeyDown={handleKeyDown}
-        disabled={isSaving}
-        placeholder="Größe"
-        className="w-16 px-2 py-1 text-xs border border-cyan-400 focus:ring-2 focus:ring-cyan-500/50 outline-none rounded font-semibold text-slate-900 placeholder:text-slate-500 bg-white"
-      />
-      <button onClick={handleSave} disabled={isSaving} className="p-1 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors flex items-center justify-center shrink-0" title="Speichern">
-        {isSaving ? <Loader2 className="w-3 animate-spin" /> : <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>}
-      </button>
-      <button onClick={() => { setValue(product.size || ''); setIsEditing(false); }} disabled={isSaving} className="p-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors shrink-0" title="Abbrechen">
-        <X className="w-3 h-3" />
-      </button>
+    <div className="relative inline-block max-w-full">
+      {!isEditing ? (
+        <div 
+          className="flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 p-1.5 -ml-1.5 rounded-md transition-colors group w-fit max-w-full"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); setIsEditing(true); }}
+          title="Größe bearbeiten"
+        >
+          {product.size ? (
+            <span className="font-mono text-xs font-bold text-slate-800 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+              {product.size}
+            </span>
+          ) : (
+            <span className="text-xs text-slate-400 italic border-b border-slate-300 border-dashed">
+              -
+            </span>
+          )}
+          {isSaving ? (
+            <Loader2 className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
+          ) : (
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="invisible p-1.5 -ml-1.5 text-xs font-semibold whitespace-nowrap">
+            {product.size || '-'}
+          </div>
+          <div 
+            ref={editorRef}
+            className="absolute left-0 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 bg-white p-1 rounded-lg shadow-xl border border-cyan-400 ring-2 ring-cyan-500/20 whitespace-nowrap"
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              ref={inputRef}
+              autoFocus
+              type="text"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSaving}
+              placeholder="Größe"
+              className="w-16 px-2 py-1 text-xs border border-slate-200 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 outline-none rounded font-semibold text-slate-900 placeholder:text-slate-500 bg-white"
+            />
+            <button onClick={handleSave} disabled={isSaving} className="p-1 rounded bg-emerald-100 text-emerald-700 hover:bg-emerald-200 transition-colors flex items-center justify-center shrink-0 shadow-sm" title="Speichern">
+              {isSaving ? <Loader2 className="w-3 animate-spin" /> : <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+            </button>
+            <button onClick={() => { setValue(product.size || ''); setIsEditing(false); }} disabled={isSaving} className="p-1 rounded bg-slate-100 text-slate-500 hover:bg-slate-200 transition-colors shrink-0" title="Abbrechen">
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -1610,8 +1887,8 @@ export function ProductsClient({ initialProducts, integrations = [] }: { initial
     size: 90,
     isPreorder: 140,
     currentStock: 110,
-    purchasePrice: 120,
-    msrp: 100,
+    purchasePrice: 130,
+    msrp: 130,
     price: 130,
     reducedPrice: 140,
     saleStartDate: 150,
@@ -1628,6 +1905,8 @@ export function ProductsClient({ initialProducts, integrations = [] }: { initial
       if (saved) {
         const parsed = JSON.parse(saved)
         if (typeof parsed === 'object' && parsed !== null) {
+          if (parsed.msrp && parsed.msrp < 120) parsed.msrp = 130
+          if (parsed.purchasePrice && parsed.purchasePrice < 120) parsed.purchasePrice = 130
           setColumnWidths(prev => ({ ...prev, ...parsed }))
         }
       }
@@ -1651,9 +1930,9 @@ export function ProductsClient({ initialProducts, integrations = [] }: { initial
       size: 70,
       isPreorder: 100,
       currentStock: 80,
-      purchasePrice: 85,
-      msrp: 75,
-      price: 85,
+      purchasePrice: 90,
+      msrp: 100,
+      price: 90,
       reducedPrice: 100,
       saleStartDate: 110,
       updatedAt: 95,
@@ -2211,8 +2490,8 @@ export function ProductsClient({ initialProducts, integrations = [] }: { initial
               <col style={{ width: `${columnWidths.size || 90}px` }} />
               <col style={{ width: `${columnWidths.isPreorder || 140}px` }} />
               <col style={{ width: `${columnWidths.currentStock || 110}px` }} />
-              <col style={{ width: `${columnWidths.purchasePrice || 120}px` }} />
-              <col style={{ width: `${columnWidths.msrp || 100}px` }} />
+              <col style={{ width: `${columnWidths.purchasePrice || 130}px` }} />
+              <col style={{ width: `${columnWidths.msrp || 130}px` }} />
               <col style={{ width: `${columnWidths.price || 130}px` }} />
               <col style={{ width: `${columnWidths.reducedPrice || 140}px` }} />
               <col style={{ width: `${columnWidths.saleStartDate || 150}px` }} />
