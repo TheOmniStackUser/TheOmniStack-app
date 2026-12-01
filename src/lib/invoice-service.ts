@@ -7,7 +7,7 @@ import React from 'react'
 import { uploadDocument, buildInvoiceKey } from '@/lib/storage'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { getOrderDisplayNumber } from '@/lib/order-number'
-import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, computeReconciledEbayOrderItems } from '@/lib/orders'
 
 function getCalendarWeek(d: Date): number {
   const target = new Date(d.valueOf())
@@ -92,6 +92,97 @@ export function getDefaultSettings(
 }
 
 /**
+ * Defensive safeguard for eBay multi-quantity orders:
+ * Ensures order item unit prices reflect per-unit net prices (lineItemCost / quantity)
+ * rather than un-divided line totals before rendering PDFs or persisting invoices.
+ * Only triggers when DB item totals diverge from eBay's raw pricingSummary.total by > 0.05
+ * AND rawPayload line items mathematically reconcile to rawTotal within 0.05.
+ */
+async function reconcileEbayOrderItemsIfNeeded(
+  order: any,
+  companyId: string,
+  dbClient: any
+): Promise<void> {
+  const reconciled = computeReconciledEbayOrderItems(order)
+  if (!reconciled) return
+
+  const {
+    updates,
+    rawDeliveryCost,
+    rawTotal,
+    existingShippingItem,
+    currentItemsGross,
+    dominantTaxRate,
+  } = reconciled
+
+  console.warn(
+    `[InvoiceService] Auto-reconciling eBay order ${order.marketplaceOrderId}: items gross ${currentItemsGross.toFixed(2)} -> ${rawTotal.toFixed(2)}`
+  )
+
+  for (const u of updates) {
+    const fixedUnitStr = u.netUnit.toFixed(4)
+    await dbClient
+      .update(orderItems)
+      .set({ unitPrice: fixedUnitStr })
+      .where(eq(orderItems.id, u.item.id))
+    u.item.unitPrice = fixedUnitStr
+  }
+
+  let shippingNetTotal = 0
+  if (rawDeliveryCost > 0) {
+    const shippingTaxRate = existingShippingItem
+      ? parseFloat(existingShippingItem.taxRate || String(dominantTaxRate))
+      : dominantTaxRate
+    const shippingNetUnit = rawDeliveryCost / (1 + shippingTaxRate)
+    shippingNetTotal = shippingNetUnit
+
+    if (existingShippingItem) {
+      const fixedShipStr = shippingNetUnit.toFixed(4)
+      await dbClient
+        .update(orderItems)
+        .set({ unitPrice: fixedShipStr })
+        .where(eq(orderItems.id, existingShippingItem.id))
+      existingShippingItem.unitPrice = fixedShipStr
+    } else {
+      const [insertedShipping] = await dbClient
+        .insert(orderItems)
+        .values({
+          orderId: order.id,
+          companyId,
+          position: String((order.items || []).length),
+          sku: 'SHIPPING',
+          title: 'Versandkosten',
+          quantity: '1.00',
+          unitPrice: shippingNetUnit.toFixed(4),
+          taxRate: shippingTaxRate.toFixed(4),
+        })
+        .returning()
+      if (insertedShipping) {
+        order.items.push(insertedShipping)
+      }
+    }
+  }
+
+  const newSubtotal =
+    updates.reduce((sum, u) => sum + parseFloat(u.netUnit.toFixed(4)) * u.qty, 0) +
+    shippingNetTotal
+  const newTax = rawTotal - newSubtotal
+
+  await dbClient
+    .update(orders)
+    .set({
+      subtotalAmount: newSubtotal.toFixed(2),
+      taxAmount: newTax.toFixed(2),
+      totalAmount: rawTotal.toFixed(2),
+    })
+    .where(eq(orders.id, order.id))
+
+  order.subtotalAmount = newSubtotal.toFixed(2)
+  order.taxAmount = newTax.toFixed(2)
+  order.totalAmount = rawTotal.toFixed(2)
+}
+
+/**
  * Automatically creates an invoice for a given order if one doesn't exist yet.
  * Returns the created invoice ID and the storage key of the generated PDF.
  * 
@@ -166,6 +257,13 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
   if ((documentType === 'invoice' || !documentType) && isAmazonSwitzerlandOrder(order)) {
     console.log(`[InvoiceService] Skipping invoice creation: Amazon Switzerland orders are exempt from seller invoicing (Order ${order.marketplaceOrderId})`)
     return { skipped: true, reason: 'Für Amazon-Bestellungen in die Schweiz darf keine Rechnung erstellt werden.' }
+  }
+
+  // Self-heal stale eBay multi-quantity unit prices before generating PDF or persisting invoice
+  try {
+    await reconcileEbayOrderItemsIfNeeded(order, companyId, dbClient)
+  } catch (reconcileErr) {
+    console.warn(`[InvoiceService] eBay order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
   }
 
   const [company] = await dbClient.select().from(companies).where(eq(companies.id, companyId)).limit(1)

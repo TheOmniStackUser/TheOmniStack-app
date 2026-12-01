@@ -35,3 +35,105 @@ export function isAmazonSwitzerlandOrder(order: {
   const code = get2LetterCountryCode(rawCountry)
   return code === 'CH'
 }
+
+/**
+ * Pure helper to detect and normalize stale eBay multi-quantity item pricing
+ * (where lineItemCost was mistakenly stored as unitPrice instead of lineItemCost / qty).
+ * Returns normalized items + subtotal/tax if a mismatch is mathematically confirmed
+ * against rawPayload.pricingSummary.total, otherwise returns null.
+ */
+export function computeReconciledEbayOrderItems<
+  T extends {
+    id: string
+    sku: string | null
+    quantity: string
+    unitPrice: string
+    taxRate: string
+  }
+>(order: {
+  marketplace?: string | null
+  totalAmount?: string | null
+  rawPayload?: any
+  items?: T[]
+}): {
+  updates: Array<{
+    item: T
+    qty: number
+    grossUnit: number
+    netUnit: number
+    taxRate: number
+  }>
+  rawDeliveryCost: number
+  rawTotal: number
+  existingShippingItem?: T
+  currentItemsGross: number
+  dominantTaxRate: number
+} | null {
+  if (order.marketplace !== 'ebay') return null
+  const raw = order.rawPayload as any
+  if (!raw || !Array.isArray(raw.lineItems) || raw.lineItems.length === 0) return null
+
+  const rawTotal = parseFloat(raw.pricingSummary?.total?.value || order.totalAmount || '0')
+  if (!(rawTotal > 0)) return null
+
+  const items = order.items || []
+  const currentItemsGross = items.reduce(
+    (sum, i) => sum + parseFloat(i.unitPrice) * parseFloat(i.quantity) * (1 + parseFloat(i.taxRate)),
+    0
+  )
+
+  if (Math.abs(currentItemsGross - rawTotal) <= 0.05) return null
+
+  const nonShippingDbItems = items.filter((i) => (i.sku || '').toUpperCase() !== 'SHIPPING')
+  const existingShippingItem = items.find((i) => (i.sku || '').toUpperCase() === 'SHIPPING')
+
+  if (nonShippingDbItems.length !== raw.lineItems.length) return null
+
+  const usedIds = new Set<string>()
+  const updates: Array<{
+    item: T
+    qty: number
+    grossUnit: number
+    netUnit: number
+    taxRate: number
+  }> = []
+
+  for (let idx = 0; idx < raw.lineItems.length; idx++) {
+    const li = raw.lineItems[idx]
+    const rawSku = String(li.sku || li.legacyItemId || '')
+    const matched =
+      nonShippingDbItems.find((ci) => !usedIds.has(ci.id) && ci.sku === rawSku) ||
+      nonShippingDbItems.find((ci, i) => !usedIds.has(ci.id) && i === idx)
+
+    if (!matched) return null
+    usedIds.add(matched.id)
+
+    const qty = Math.max(1, parseInt(String(li.quantity || '1'), 10))
+    if (Math.abs(parseFloat(matched.quantity) - qty) > 0.001) return null
+
+    const lineCost = parseFloat(li.discountedLineItemCost?.value || li.lineItemCost?.value || '0')
+    if (!(lineCost >= 0)) return null
+
+    const grossUnit = lineCost / qty
+    const taxRate = Number.isFinite(parseFloat(matched.taxRate)) ? parseFloat(matched.taxRate) : 0.19
+    const netUnit = grossUnit / (1 + taxRate)
+
+    updates.push({ item: matched, qty, grossUnit, netUnit, taxRate })
+  }
+
+  const rawDeliveryCost = parseFloat(raw.pricingSummary?.deliveryCost?.value || '0')
+  const expectedGross =
+    updates.reduce((sum, u) => sum + u.grossUnit * u.qty, 0) +
+    (rawDeliveryCost > 0 ? rawDeliveryCost : 0)
+
+  if (Math.abs(expectedGross - rawTotal) > 0.05) return null
+
+  return {
+    updates,
+    rawDeliveryCost,
+    rawTotal,
+    existingShippingItem,
+    currentItemsGross,
+    dominantTaxRate: updates[0]?.taxRate ?? 0.19,
+  }
+}

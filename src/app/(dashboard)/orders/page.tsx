@@ -16,6 +16,7 @@ import Link from 'next/link'
 import { ManufacturerCsvDialog } from './manufacturer-csv-dialog'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { calculateOrderRefundStats } from '@/lib/order-refunds'
+import { computeReconciledEbayOrderItems } from '@/lib/orders'
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<{ [key: string]: string | string[] | undefined }> }) {
   const auth = await requireAuth()
@@ -453,6 +454,28 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const optimizedOrders = allOrders.map(order => {
     const raw = order.rawPayload as any
     const resolvedBilling = resolveBillingAddress(order)
+
+    // Normalize displayed item pricing for eBay multi-quantity orders if stale
+    let displayItems = order.items
+    let displaySubtotal = order.subtotalAmount
+    let displayTax = order.taxAmount
+    if (order.marketplace === 'ebay') {
+      const reconciled = computeReconciledEbayOrderItems(order)
+      if (reconciled) {
+        const fixedById = new Map(reconciled.updates.map((u) => [u.item.id, u.netUnit.toFixed(4)]))
+        displayItems = order.items.map((item: any) => {
+          const fixedUnit = fixedById.get(item.id)
+          return fixedUnit ? { ...item, unitPrice: fixedUnit } : item
+        })
+        const newSub = reconciled.updates.reduce(
+          (sum, u) => sum + parseFloat(u.netUnit.toFixed(4)) * u.qty,
+          0
+        )
+        displaySubtotal = newSub.toFixed(2)
+        displayTax = (reconciled.rawTotal - newSub).toFixed(2)
+      }
+    }
+
     let strippedPayload = null
     if (raw) {
       strippedPayload = {
@@ -475,6 +498,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     }
     return {
       ...order,
+      items: displayItems,
+      subtotalAmount: displaySubtotal,
+      taxAmount: displayTax,
       rawPayload: strippedPayload,
       labelUrl: order.labelUrl ? 'EXISTS' : null,
       returnLabelUrl: order.returnLabelUrl ? 'EXISTS' : null,
