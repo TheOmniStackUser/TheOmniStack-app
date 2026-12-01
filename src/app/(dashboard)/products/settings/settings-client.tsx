@@ -66,7 +66,7 @@ function IntegrationCard({
     : (savedSync.targetCurrency ? savedSync.targetCurrency !== 'EUR' : isForeignCurrency)
 
   const initialSettings: IntegrationSettingsState = {
-    enabled: false,
+    enabled: true,
     syncStock: true,
     syncPrice: false,
     allowPreorder: false,

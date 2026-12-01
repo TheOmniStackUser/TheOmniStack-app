@@ -3,7 +3,7 @@
 import { requireAuth } from '@/lib/session'
 import { db } from '@/db/client'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
-import { eq, and, inArray, ilike, or, ne, isNotNull, gt } from 'drizzle-orm'
+import { eq, and, inArray, ilike, or, ne, isNotNull, gt, sql } from 'drizzle-orm'
 import { products, productMappings, unmappedMarketplaceProducts } from '@/db/schema/products'
 import { revalidatePath, unstable_noStore } from 'next/cache'
 import { after } from 'next/server'
@@ -1838,17 +1838,20 @@ export async function savePreorderMarketplaceConfig(
     const existingMetadata = (integration.metadata as Record<string, any>) || {}
     const existingProductSync = existingMetadata.productSync || {}
 
-    const updatedMetadata = {
-      ...existingMetadata,
-      productSync: {
-        ...existingProductSync,
-        allowPreorder: item.allowPreorder,
-      },
+    const updatedProductSync = {
+      ...existingProductSync,
+      enabled: existingProductSync.enabled !== false,
+      allowPreorder: item.allowPreorder,
     }
+
+    const productSyncJson = JSON.stringify(updatedProductSync)
 
     await db
       .update(marketplaceIntegrations)
-      .set({ metadata: updatedMetadata, updatedAt: new Date() })
+      .set({
+        metadata: sql`jsonb_set(COALESCE(${marketplaceIntegrations.metadata}, '{}'::jsonb), '{productSync}', ${productSyncJson}::jsonb, true)`,
+        updatedAt: new Date(),
+      })
       .where(eq(marketplaceIntegrations.id, item.integrationId))
   }
 

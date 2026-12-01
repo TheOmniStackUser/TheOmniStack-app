@@ -852,18 +852,23 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       const activeLocationIds = new Set<string>()
       if (hasStockUpdates) {
         const locRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/locations.json`, { headers })
-        if (locRes.ok) {
-          const locData = await locRes.json()
-          const allLocations = locData.locations || []
-          const activeLocations = allLocations.filter((l: any) => l.active !== false)
-          const locations = activeLocations.length > 0 ? activeLocations : allLocations
-          totalLocationsCount = locations.length
-          for (const l of locations) {
-            if (l.id) activeLocationIds.add(l.id.toString())
-          }
-          const primaryLocId = (integration.metadata as any)?.shop?.primary_location_id?.toString()
-          const primaryLoc = primaryLocId ? locations.find((l: any) => l.id?.toString() === primaryLocId) : null
-          locationId = (primaryLoc?.id || locations[0]?.id || '').toString()
+        if (!locRes.ok) {
+          const errText = await locRes.text()
+          throw new Error(`Shopify API locations error (${locRes.status}): ${errText}`)
+        }
+        const locData = await locRes.json()
+        const allLocations = locData.locations || []
+        const activeLocations = allLocations.filter((l: any) => l.active !== false)
+        const locations = activeLocations.length > 0 ? activeLocations : allLocations
+        totalLocationsCount = locations.length
+        for (const l of locations) {
+          if (l.id) activeLocationIds.add(l.id.toString())
+        }
+        const primaryLocId = (integration.metadata as any)?.shop?.primary_location_id?.toString()
+        const primaryLoc = primaryLocId ? locations.find((l: any) => l.id?.toString() === primaryLocId) : null
+        locationId = (primaryLoc?.id || locations[0]?.id || '').toString()
+        if (!locationId) {
+          throw new Error('Shopify API: Keine aktive Location für Bestandsabgleich gefunden.')
         }
       }
 
@@ -893,6 +898,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
 
           if (!variantId) {
             console.warn(`[Shopify] Skipping update for SKU ${update.sku}: No variant ID found`)
+            failures.push({ sku: update.sku, error: 'Keine Shopify Variant-ID gefunden' })
             continue
           }
 
@@ -975,15 +981,75 @@ export class ShopifyAdapter implements MarketplaceAdapter {
           if (update.stock !== undefined && locationId) {
             if (!inventoryItemId) {
               const vRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/variants/${variantId}.json`, { headers })
-              if (vRes.ok) {
-                const vData = await vRes.json()
-                inventoryItemId = vData.variant?.inventory_item_id?.toString() || ''
+              if (!vRes.ok) {
+                const errText = await vRes.text()
+                throw new Error(`Shopify API variant lookup error (${vRes.status}): ${errText}`)
               }
+              const vData = await vRes.json()
+              inventoryItemId = vData.variant?.inventory_item_id?.toString() || ''
             }
 
-            if (inventoryItemId) {
-              // Fast path: if the store only has 1 location, set stock directly without an extra GET /inventory_levels.json call
-              if (totalLocationsCount <= 1) {
+            if (!inventoryItemId) {
+              throw new Error(`Shopify API: Keine inventory_item_id für Variant ${variantId} gefunden.`)
+            }
+
+            // Fast path: if the store only has 1 location, set stock directly without an extra GET /inventory_levels.json call
+            if (totalLocationsCount <= 1) {
+              const invPayload = {
+                location_id: locationId,
+                inventory_item_id: inventoryItemId,
+                available: update.stock
+              }
+              const setRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/inventory_levels/set.json`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(invPayload)
+              })
+              if (!setRes.ok) {
+                const errText = await setRes.text()
+                console.error(`[Shopify] Inventory level update failed for location ${locationId}: ${setRes.status} - ${errText}`)
+                throw new Error(`Shopify API inventory update error (${setRes.status}): ${errText}`)
+              }
+            } else {
+              const levelsRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/inventory_levels.json?inventory_item_ids=${inventoryItemId}`, { headers })
+              if (!levelsRes.ok) {
+                const errText = await levelsRes.text()
+                throw new Error(`Shopify API inventory levels lookup error (${levelsRes.status}): ${errText}`)
+              }
+
+              const levelsData = await levelsRes.json()
+              const allLevels = levelsData.inventory_levels || []
+              const levels = activeLocationIds.size > 0
+                ? allLevels.filter((l: any) => activeLocationIds.has(l.location_id?.toString()))
+                : allLevels
+
+              if (levels.length > 0) {
+                // Set the target stock on the primary location (if present) or first active location, and 0 on all others to ensure total sum is exact
+                const primaryIdx = levels.findIndex((l: any) => l.location_id?.toString() === locationId)
+                const targetIdx = primaryIdx >= 0 ? primaryIdx : 0
+
+                for (let i = 0; i < levels.length; i++) {
+                  const level = levels[i]
+                  const stockToSet = i === targetIdx ? update.stock : 0
+
+                  const invPayload = {
+                    location_id: level.location_id,
+                    inventory_item_id: inventoryItemId,
+                    available: stockToSet
+                  }
+                  const setRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/inventory_levels/set.json`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(invPayload)
+                  })
+                  if (!setRes.ok) {
+                    const errText = await setRes.text()
+                    console.error(`[Shopify] Inventory level update failed for location ${level.location_id}: ${setRes.status} - ${errText}`)
+                    throw new Error(`Shopify API inventory update error (${setRes.status}) for location ${level.location_id}: ${errText}`)
+                  }
+                }
+              } else if (locationId) {
+                // Fallback if no inventory levels exist yet but we have a default location
                 const invPayload = {
                   location_id: locationId,
                   inventory_item_id: inventoryItemId,
@@ -996,57 +1062,8 @@ export class ShopifyAdapter implements MarketplaceAdapter {
                 })
                 if (!setRes.ok) {
                   const errText = await setRes.text()
-                  console.error(`[Shopify] Inventory level update failed for location ${locationId}: ${setRes.status} - ${errText}`)
-                  throw new Error(`Shopify API inventory update error (${setRes.status}): ${errText}`)
-                }
-              } else {
-                const levelsRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/inventory_levels.json?inventory_item_ids=${inventoryItemId}`, { headers })
-
-                if (levelsRes.ok) {
-                  const levelsData = await levelsRes.json()
-                  const allLevels = levelsData.inventory_levels || []
-                  const levels = activeLocationIds.size > 0
-                    ? allLevels.filter((l: any) => activeLocationIds.has(l.location_id?.toString()))
-                    : allLevels
-
-                  if (levels.length > 0) {
-                    // Set the target stock on the first location, and 0 on all others to ensure total sum is exact
-                    for (let i = 0; i < levels.length; i++) {
-                      const level = levels[i]
-                      const stockToSet = i === 0 ? update.stock : 0
-
-                      const invPayload = {
-                        location_id: level.location_id,
-                        inventory_item_id: inventoryItemId,
-                        available: stockToSet
-                      }
-                      const setRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/inventory_levels/set.json`, {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify(invPayload)
-                      })
-                      if (!setRes.ok) {
-                        const errText = await setRes.text()
-                        console.error(`[Shopify] Inventory level update failed for location ${level.location_id}: ${setRes.status} - ${errText}`)
-                      }
-                    }
-                  } else if (locationId) {
-                    // Fallback if no inventory levels exist yet but we have a default location
-                    const invPayload = {
-                      location_id: locationId,
-                      inventory_item_id: inventoryItemId,
-                      available: update.stock
-                    }
-                    const setRes = await this.shopifyFetchWithRetry(`${shopUrl}/admin/api/2024-01/inventory_levels/set.json`, {
-                      method: 'POST',
-                      headers,
-                      body: JSON.stringify(invPayload)
-                    })
-                    if (!setRes.ok) {
-                      const errText = await setRes.text()
-                      console.error(`[Shopify] Fallback inventory level update failed: ${setRes.status} - ${errText}`)
-                    }
-                  }
+                  console.error(`[Shopify] Fallback inventory level update failed: ${setRes.status} - ${errText}`)
+                  throw new Error(`Shopify API fallback inventory update error (${setRes.status}): ${errText}`)
                 }
               }
             }

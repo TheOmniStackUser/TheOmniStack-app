@@ -344,9 +344,10 @@ export async function pushUpdatesToMarketplaces(companyId: string, updates: { sk
     }
 
     const productSyncSettings = (integration.metadata as any)?.productSync
-    // Default to true if not set to ensure backward compatibility for basic stock sync,
-    // but price sync defaults to false since it requires explicit opt-in.
-    const isGlobalEnabled = productSyncSettings ? productSyncSettings.enabled : true
+    // Default to true unless explicitly disabled (enabled === false) to ensure backward
+    // compatibility when partial settings like allowPreorder are saved before full sync settings.
+    // Price sync still defaults to false since it requires explicit opt-in.
+    const isGlobalEnabled = productSyncSettings?.enabled !== false
     if (!isGlobalEnabled) continue
 
     const centralProduct = centralProducts.find(p => p.id === mapping.productId)

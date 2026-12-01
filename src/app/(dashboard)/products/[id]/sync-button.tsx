@@ -44,7 +44,7 @@ export function SyncButton({
           showToast(`Fehler bei: ${errors}`, 'error')
         } else if (result.activeMarketplaces && result.activeMarketplaces.length > 0) {
           setSynced(true)
-          showToast('Erfolgreich an alle aktiven Marktplätze gesendet!', 'success')
+          showToast(`Erfolgreich gesendet an: ${result.activeMarketplaces.join(', ')}`, 'success')
           setTimeout(() => setSynced(false), 3000)
         } else {
           showToast('Keine aktiven Marktplätze für diesen Artikel konfiguriert.', 'info')
