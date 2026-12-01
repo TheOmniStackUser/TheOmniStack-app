@@ -1,7 +1,7 @@
 import { db } from '@/db/client'
 import { companies } from '@/db/schema/companies'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
-import { products, productMappings, unmappedMarketplaceProducts, productSyncLogs } from '@/db/schema/products'
+import { products, productMappings, unmappedMarketplaceProducts, productSyncLogs, syncJobs } from '@/db/schema/products'
 import { eq, and, inArray, sql, lte } from 'drizzle-orm'
 import { Worker, Queue, type Job } from 'bullmq'
 import IORedis from 'ioredis'
@@ -36,13 +36,14 @@ export type ProductSyncJobData = {
   companyId: string
   integrationId?: string
   action?: 'import' | 'push_all'
+  syncJobId?: string
 }
 
 export function createProductSyncWorker() {
   return new Worker<ProductSyncJobData>(
     QUEUE_PRODUCT_SYNC,
     async (job: Job<ProductSyncJobData>) => {
-      const { companyId, integrationId, action } = job.data
+      const { companyId, integrationId, action, syncJobId } = job.data
       console.log(`[ProductSync Worker] Starting job ${job.id} for company ${companyId}`)
       
       if (action === 'push_all') {
@@ -69,9 +70,9 @@ export function createProductSyncWorker() {
           saleEndDate: p.saleEndDate ? p.saleEndDate : undefined
         }))
 
-        await pushUpdatesToMarketplaces(companyId, updates, job)
+        return await pushUpdatesToMarketplaces(companyId, updates, job)
       } else {
-        await syncProductsForCompany(companyId, integrationId)
+        return await syncProductsForCompany(companyId, integrationId, syncJobId)
       }
     },
     {
@@ -100,7 +101,23 @@ async function updateSyncStatus(integrationId: string, status: { isRunning: bool
   }
 }
 
-export async function syncProductsForCompany(companyId: string, integrationId?: string) {
+async function updateImportSyncJob(
+  syncJobId: string | undefined,
+  companyId: string,
+  values: Partial<typeof syncJobs.$inferInsert>
+) {
+  if (!syncJobId) return
+  try {
+    await db
+      .update(syncJobs)
+      .set(values)
+      .where(and(eq(syncJobs.id, syncJobId), eq(syncJobs.companyId, companyId)))
+  } catch (err) {
+    console.error(`[ProductSync] Failed to update syncJob ${syncJobId}`, err)
+  }
+}
+
+export async function syncProductsForCompany(companyId: string, integrationId?: string, syncJobId?: string) {
   let query: any = and(
     eq(marketplaceIntegrations.companyId, companyId),
     eq(marketplaceIntegrations.isActive, true)
@@ -115,10 +132,45 @@ export async function syncProductsForCompany(companyId: string, integrationId?: 
     .from(marketplaceIntegrations)
     .where(query)
 
+  if (activeIntegrations.length === 0 && syncJobId) {
+    await updateImportSyncJob(syncJobId, companyId, {
+      status: 'failed',
+      errorMessage: 'Integration nicht gefunden oder inaktiv.',
+      completedAt: new Date(),
+    })
+    return []
+  }
+
+  await updateImportSyncJob(syncJobId, companyId, { status: 'running' })
+
+  const results: Array<{
+    integrationId: string
+    marketplace: string
+    displayName: string
+    totalFetched: number
+    alreadyMappedCount: number
+    unmappedUpsertedCount: number
+    message: string
+  }> = []
+
   for (const integration of activeIntegrations) {
     try {
       const adapter = getAdapterForIntegration(integration)
       if (!adapter || !adapter.fetchProducts) {
+        if (syncJobId && integrationId) {
+          await updateSyncStatus(integration.id, {
+            isRunning: false,
+            status: 'error',
+            message: 'Fehler: Diese Integration unterstützt keinen Produktimport.',
+            progress: 0,
+            total: 0,
+          })
+          await updateImportSyncJob(syncJobId, companyId, {
+            status: 'failed',
+            errorMessage: 'Integration does not support product import.',
+            completedAt: new Date(),
+          })
+        }
         continue
       }
 
@@ -238,18 +290,52 @@ export async function syncProductsForCompany(companyId: string, integrationId?: 
 
       await updateSyncStatus(integration.id, { isRunning: false, status: 'done', message: doneMessage, progress: totalCount, total: totalCount })
       console.log(`[ProductSync] Completed ${integration.type}: ${toAutoMap.length} auto-mapped, ${toUpsertUnmapped.length} unmapped.`)
+
+      const summary = {
+        integrationId: integration.id,
+        marketplace: integration.type,
+        displayName,
+        totalFetched: totalCount,
+        alreadyMappedCount,
+        unmappedUpsertedCount: toUpsertUnmapped.length,
+        message: doneMessage,
+      }
+      results.push(summary)
+      if (syncJobId && (!integrationId || integration.id === integrationId)) {
+        await updateImportSyncJob(syncJobId, companyId, {
+          status: 'completed',
+          result: summary,
+          errorMessage: null,
+          completedAt: new Date(),
+        })
+      }
       
     } catch (error: any) {
       console.error(`[ProductSync] Failed to sync products for marketplace ${integration.type}`, error)
-      await updateSyncStatus(integration.id, { isRunning: false, status: 'error', message: `Fehler: ${error?.message || 'Ein unbekannter Fehler ist aufgetreten.'}`, progress: 0, total: 0 })
+      const errMessage = `Fehler: ${error?.message || 'Ein unbekannter Fehler ist aufgetreten.'}`
+      await updateSyncStatus(integration.id, { isRunning: false, status: 'error', message: errMessage, progress: 0, total: 0 })
+      if (syncJobId && (!integrationId || integration.id === integrationId)) {
+        await updateImportSyncJob(syncJobId, companyId, {
+          status: 'failed',
+          errorMessage: errMessage,
+          completedAt: new Date(),
+        })
+      }
     }
   }
+
+  return results
 }
 
 /**
  * Pushes inventory and price updates from OmniStack to the mapped marketplaces.
  */
-export async function pushUpdatesToMarketplaces(companyId: string, updates: { sku: string, stock?: number, price?: number, reducedPrice?: number, msrp?: number, saleStartDate?: Date | null, saleEndDate?: Date | null }[], job?: Job<any>, targetIntegrationId?: string) {
+export async function pushUpdatesToMarketplaces(
+  companyId: string,
+  updates: { sku: string, stock?: number, price?: number, reducedPrice?: number, msrp?: number, saleStartDate?: Date | null, saleEndDate?: Date | null }[],
+  job?: Job<any>,
+  targetIntegrationId?: string | string[]
+) {
   console.log(`[ProductSync] Pushing updates for ${updates.length} products for company ${companyId}...`)
   
   if (updates.length === 0) return { totalUpdatesSent: 0, activeMarketplaces: [] }
@@ -302,7 +388,13 @@ export async function pushUpdatesToMarketplaces(companyId: string, updates: { sk
     mappings.push(...chunkMappings)
   }
 
-  // Find active integrations first
+  // Find active integrations first (optionally filtered to specific target integration ID(s))
+  const targetIds = Array.isArray(targetIntegrationId)
+    ? targetIntegrationId.filter((id) => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim())
+    : typeof targetIntegrationId === 'string' && targetIntegrationId.trim().length > 0
+    ? [targetIntegrationId.trim()]
+    : []
+
   const activeIntegrations = await db
     .select()
     .from(marketplaceIntegrations)
@@ -310,7 +402,7 @@ export async function pushUpdatesToMarketplaces(companyId: string, updates: { sk
       and(
         eq(marketplaceIntegrations.companyId, companyId),
         eq(marketplaceIntegrations.isActive, true),
-        targetIntegrationId ? eq(marketplaceIntegrations.id, targetIntegrationId) : undefined
+        targetIds.length > 0 ? inArray(marketplaceIntegrations.id, targetIds) : undefined
       )
     )
 
@@ -330,8 +422,8 @@ export async function pushUpdatesToMarketplaces(companyId: string, updates: { sk
     let intId = mapping.integrationId
     let integration = intId ? activeIntegrations.find(i => i.id === intId) : undefined
 
-    // Fallback: If no integrationId is set (e.g. from legacy CSV imports), find the active integration by marketplace type
-    if (!integration) {
+    // Fallback: Only when no integrationId is set (e.g. legacy CSV imports), match active integration by marketplace type
+    if (!intId && !integration) {
       integration = activeIntegrations.find(i => i.type === mapping.marketplace)
       if (integration) {
         intId = integration.id

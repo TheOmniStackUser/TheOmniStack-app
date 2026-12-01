@@ -13,6 +13,12 @@ import { auditLog } from '@/lib/audit'
 import { calculateChannelPrice, getChannelPriceRule } from '@/lib/pricing-rules'
 import type { GrokAuthContext } from './auth'
 import {
+  describeIntegration,
+  resolveSalesIntegrationsForFilter,
+  triggerMarketplaceImportJob,
+  resolveMarketplaceImportStatus,
+} from './integration-helpers'
+import {
   getOrGenerateDeliveryNotePdf,
   getMergedDeliveryNotesPdf,
   getMergedShippingLabelsPdf,
@@ -560,7 +566,8 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
   {
     name: 'trigger_inventory_sync',
     category: 'products',
-    description: 'Trigger real-time inventory and pricing push from OmniStack to all connected sales channels (Otto, Amazon, Shopify, Mirakl, eBay).',
+    description:
+      'Trigger real-time inventory and pricing push from OmniStack to connected sales channels (Otto, Amazon, Shopify, Mirakl, About You, eBay). Optionally restrict to specific integrations.',
     parameters: {
       type: 'object',
       properties: {
@@ -569,13 +576,20 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
           items: { type: 'string' },
           description: 'Optional list of specific product IDs. If empty, triggers global sync.',
         },
+        integrations: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional list of target integration IDs (UUIDs), channel types, or channel names (e.g. ["aboutyou"], ["limango"], ["shopify", "otto"]). If omitted or empty, pushes to all active channels.',
+        },
       },
     },
   },
   {
     name: 'trigger_price_sync',
     category: 'products',
-    description: 'Push price updates to connected marketplaces and sales channels with channel rules and modifiers applied. Returns a jobId to track status.',
+    description:
+      'Push price updates to connected marketplaces and sales channels with channel rules and modifiers applied. Optionally restrict to specific integrations. Returns a jobId to track status.',
     parameters: {
       type: 'object',
       properties: {
@@ -594,7 +608,8 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
         integrations: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional list of target integration IDs or channel types (e.g. ["shopify", "otto"])',
+          description:
+            'Optional list of target integration IDs (UUIDs), channel types, or channel names (e.g. ["aboutyou"], ["limango"], ["shopify", "otto"]). If omitted or empty, pushes to all active channels.',
         },
         dryRun: {
           type: 'boolean',
@@ -604,13 +619,53 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
     },
   },
   {
-    name: 'get_sync_status',
+    name: 'trigger_marketplace_import',
     category: 'products',
-    description: 'Get execution status, channel results, and error logs of an asynchronous sync job by jobId.',
+    description:
+      "Start a background marketplace product listing import for a specific sales channel integration (same as clicking 'Import starten' on Import & Mapping -> Marketplace Import, e.g. for About You or Limango). Pulls the marketplace's listings into Ungemappte Produkte and returns a jobId and integrationId.",
     parameters: {
       type: 'object',
       properties: {
-        jobId: { type: 'string', description: 'Job ID returned by trigger_price_sync or trigger_marketplace_sync' },
+        integrationId: {
+          type: 'string',
+          description:
+            'Integration UUID (from list_integrations) or unique channel type/name (e.g. "aboutyou", "About You", "limango").',
+        },
+      },
+      required: ['integrationId'],
+    },
+  },
+  {
+    name: 'get_marketplace_import_status',
+    category: 'products',
+    description:
+      'Read the execution status, progress, error details, and resulting unmapped/mapped listing counts of a marketplace product import job (started via trigger_marketplace_import or the UI). Provide integrationId, jobId, or both.',
+    parameters: {
+      type: 'object',
+      properties: {
+        integrationId: {
+          type: 'string',
+          description:
+            'Integration UUID (from list_integrations) or unique channel type/name (e.g. "aboutyou", "limango").',
+        },
+        jobId: {
+          type: 'string',
+          description: 'Import job ID returned by trigger_marketplace_import.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_sync_status',
+    category: 'products',
+    description: 'Get execution status, channel results, and error logs of an asynchronous sync or import job by jobId.',
+    parameters: {
+      type: 'object',
+      properties: {
+        jobId: {
+          type: 'string',
+          description: 'Job ID returned by trigger_price_sync, trigger_marketplace_sync, or trigger_marketplace_import',
+        },
       },
       required: ['jobId'],
     },
@@ -2366,6 +2421,17 @@ export async function executeTool(
 
       case 'trigger_inventory_sync': {
         const companyId = ctx.companyId
+        const filterRes = await resolveSalesIntegrationsForFilter(companyId, params.integrations)
+        if (!filterRes.ok) {
+          return { success: false, error: filterRes.error }
+        }
+        const targetIntegrationIds = filterRes.filtered
+          ? filterRes.matched.map((int) => int.id)
+          : undefined
+        const targetIntegrationsMeta = filterRes.filtered
+          ? filterRes.matched.map((int) => describeIntegration(int, filterRes.matched))
+          : undefined
+
         try {
           const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
           const selectedProducts = await db
@@ -2398,12 +2464,20 @@ export async function executeTool(
             saleEndDate: p.saleEndDate ? p.saleEndDate : undefined,
           }))
 
-          const syncResult = await pushUpdatesToMarketplaces(companyId, updates)
+          const syncResult = await pushUpdatesToMarketplaces(
+            companyId,
+            updates,
+            undefined,
+            targetIntegrationIds
+          )
           return {
             success: true,
             data: {
-              message: 'Inventory synchronization pushed to marketplaces.',
+              message: filterRes.filtered
+                ? `Inventory synchronization pushed to ${filterRes.matched.length} selected integration(s).`
+                : 'Inventory synchronization pushed to marketplaces.',
               updatesCount: updates.length,
+              ...(targetIntegrationsMeta ? { targetIntegrations: targetIntegrationsMeta } : {}),
               syncResult,
             },
           }
@@ -2417,6 +2491,25 @@ export async function executeTool(
 
       case 'trigger_price_sync': {
         const companyId = ctx.companyId
+        const filterRes = await resolveSalesIntegrationsForFilter(companyId, params.integrations)
+        if (!filterRes.ok) {
+          return { success: false, error: filterRes.error }
+        }
+        const targetIntegrationIds = filterRes.filtered
+          ? filterRes.matched.map((int) => int.id)
+          : undefined
+        const targetIntegrationsMeta = filterRes.filtered
+          ? filterRes.matched.map((int) => describeIntegration(int, filterRes.matched))
+          : undefined
+        const disabledPriceWarnings = filterRes.filtered
+          ? filterRes.matched
+              .filter((int) => !getChannelPriceRule(int).priceSyncEnabled)
+              .map(
+                (int) =>
+                  `Price sync is disabled in channel settings for ${describeIntegration(int, filterRes.matched).displayName} (syncPrice = false).`
+              )
+          : []
+
         const jobId = `sync_price_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
 
         let targetSkus: string[] = []
@@ -2464,15 +2557,17 @@ export async function executeTool(
         const dryRun = Boolean(params.dryRun)
 
         if (dryRun) {
-          const integrations = await db
-            .select()
-            .from(marketplaceIntegrations)
-            .where(
-              and(
-                eq(marketplaceIntegrations.companyId, companyId),
-                eq(marketplaceIntegrations.isActive, true)
-              )
-            )
+          const integrations = filterRes.filtered
+            ? filterRes.matched
+            : await db
+                .select()
+                .from(marketplaceIntegrations)
+                .where(
+                  and(
+                    eq(marketplaceIntegrations.companyId, companyId),
+                    eq(marketplaceIntegrations.isActive, true)
+                  )
+                )
 
           // Respect channel settings: only channels with priceSyncEnabled = true are price sync targets
           const priceIntegrations = integrations.filter((int) => {
@@ -2498,7 +2593,7 @@ export async function executeTool(
             const prodMappings = mappings.filter((m) => m.productId === prod.id)
             const channelOutputs = priceIntegrations.map((int) => {
               const mapping = prodMappings.find(
-                (m) => m.integrationId === int.id || m.marketplace === int.type
+                (m) => m.integrationId === int.id || (!m.integrationId && m.marketplace === int.type)
               )
               return calculateChannelPrice({
                 product: prod,
@@ -2518,6 +2613,7 @@ export async function executeTool(
           const resultData = {
             dryRun: true,
             totalProducts: selectedProducts.length,
+            ...(targetIntegrationsMeta ? { targetIntegrations: targetIntegrationsMeta } : {}),
             items: calculatedDryRun,
           }
 
@@ -2526,7 +2622,12 @@ export async function executeTool(
             companyId,
             type: 'price_sync',
             status: 'completed',
-            params: { targetSkus, targetProductIds, dryRun: true },
+            params: {
+              targetSkus,
+              targetProductIds,
+              dryRun: true,
+              ...(targetIntegrationsMeta ? { integrations: targetIntegrationsMeta } : {}),
+            },
             result: resultData,
             completedAt: new Date(),
           })
@@ -2538,6 +2639,8 @@ export async function executeTool(
               status: 'completed',
               dryRun: true,
               totalProducts: selectedProducts.length,
+              ...(targetIntegrationsMeta ? { targetIntegrations: targetIntegrationsMeta } : {}),
+              ...(disabledPriceWarnings.length > 0 ? { warnings: disabledPriceWarnings } : {}),
               preview: calculatedDryRun,
             },
           }
@@ -2549,7 +2652,11 @@ export async function executeTool(
           companyId,
           type: 'price_sync',
           status: 'running',
-          params: { targetSkus, targetProductIds },
+          params: {
+            targetSkus,
+            targetProductIds,
+            ...(targetIntegrationsMeta ? { integrations: targetIntegrationsMeta } : {}),
+          },
           startedAt: new Date(),
         })
 
@@ -2565,7 +2672,12 @@ export async function executeTool(
             saleEndDate: p.saleEndDate ? p.saleEndDate : undefined,
           }))
 
-          const syncResult = await pushUpdatesToMarketplaces(companyId, updates)
+          const syncResult = await pushUpdatesToMarketplaces(
+            companyId,
+            updates,
+            undefined,
+            targetIntegrationIds
+          )
           const hasErrors = syncResult.failedMarketplaces && syncResult.failedMarketplaces.length > 0
           const allFailed = hasErrors && (!syncResult.activeMarketplaces || syncResult.activeMarketplaces.length === 0)
           const finalStatus = allFailed ? 'failed' : 'completed'
@@ -2592,6 +2704,8 @@ export async function executeTool(
               totalUpdatesSent: syncResult.totalUpdatesSent,
               activeMarketplaces: syncResult.activeMarketplaces,
               failedMarketplaces: syncResult.failedMarketplaces,
+              ...(targetIntegrationsMeta ? { targetIntegrations: targetIntegrationsMeta } : {}),
+              ...(disabledPriceWarnings.length > 0 ? { warnings: disabledPriceWarnings } : {}),
             },
           }
         } catch (err: any) {
@@ -2612,6 +2726,27 @@ export async function executeTool(
         }
       }
 
+      case 'trigger_marketplace_import': {
+        const companyId = ctx.companyId
+        const integrationIdentifier = (params.integrationId ?? params.marketplace ?? '').toString().trim()
+        if (!integrationIdentifier) {
+          return { success: false, error: "Parameter 'integrationId' is required." }
+        }
+        return await triggerMarketplaceImportJob({
+          companyId,
+          integrationIdentifier,
+        })
+      }
+
+      case 'get_marketplace_import_status': {
+        const companyId = ctx.companyId
+        return await resolveMarketplaceImportStatus({
+          companyId,
+          integrationIdentifier: (params.integrationId ?? params.marketplace)?.toString(),
+          jobId: params.jobId?.toString(),
+        })
+      }
+
       case 'get_sync_status': {
         const companyId = ctx.companyId
         const jobId = params.jobId
@@ -2626,6 +2761,13 @@ export async function executeTool(
           .limit(1)
 
         if (job) {
+          if (job.type === 'marketplace_import') {
+            return await resolveMarketplaceImportStatus({
+              companyId,
+              jobId: job.id,
+              existingJob: job,
+            })
+          }
           return {
             success: true,
             data: {

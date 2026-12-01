@@ -956,8 +956,27 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
       '/api/connector/grok/products/sync': {
         post: {
           summary: 'Trigger Inventory Sync',
-          description: 'Pushes inventory and prices out to Otto, Amazon, Shopify, Mirakl, eBay.',
+          description:
+            'Pushes inventory and prices out to connected sales channels (Otto, Amazon, Shopify, Mirakl, About You, eBay). Optionally filter to specific integrations.',
           operationId: 'syncInventory',
+          requestBody: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    productIds: { type: 'array', items: { type: 'string' } },
+                    integrations: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description:
+                        'Optional target integration UUIDs, channel types, or names (e.g. ["aboutyou"], ["limango"])',
+                    },
+                  },
+                },
+              },
+            },
+          },
           responses: {
             '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardSuccessResponse' } } } },
           },
@@ -966,7 +985,8 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
       '/api/connector/grok/products/sync-prices': {
         post: {
           summary: 'Trigger Price Sync',
-          description: 'Pushes price updates to connected marketplaces with rules and modifiers applied. Returns a tracked jobId.',
+          description:
+            'Pushes price updates to connected marketplaces with rules and modifiers applied. Optionally filter to specific integrations. Returns a tracked jobId.',
           operationId: 'triggerPriceSync',
           requestBody: {
             content: {
@@ -978,6 +998,12 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
                     sku: { type: 'string' },
                     productIds: { type: 'array', items: { type: 'string' } },
                     productId: { type: 'string' },
+                    integrations: {
+                      type: 'array',
+                      items: { type: 'string' },
+                      description:
+                        'Optional target integration UUIDs, channel types, or names (e.g. ["aboutyou"], ["limango"])',
+                    },
                     dryRun: { type: 'boolean' },
                   },
                 },
@@ -989,10 +1015,64 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
           },
         },
       },
+      '/api/connector/grok/products/import': {
+        post: {
+          summary: 'Trigger Marketplace Listing Import',
+          description:
+            "Starts a background import of a marketplace's product listings into Ungemappte Produkte (same as clicking 'Import starten' on Import & Mapping -> Marketplace Import). Returns a tracked jobId and integrationId.",
+          operationId: 'triggerMarketplaceImport',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['integrationId'],
+                  properties: {
+                    integrationId: {
+                      type: 'string',
+                      description:
+                        'Integration UUID (from list_integrations) or unique channel type/name (e.g. "aboutyou", "About You", "limango")',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardSuccessResponse' } } } },
+          },
+        },
+      },
+      '/api/connector/grok/products/import/status': {
+        get: {
+          summary: 'Get Marketplace Import Status',
+          description:
+            'Read execution status, progress, error message, and resulting unmapped/mapped listing counts for a marketplace product import.',
+          operationId: 'getMarketplaceImportStatus',
+          parameters: [
+            {
+              name: 'integrationId',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Integration UUID or unique channel type/name',
+            },
+            {
+              name: 'jobId',
+              in: 'query',
+              schema: { type: 'string' },
+              description: 'Import job ID returned by triggerMarketplaceImport',
+            },
+          ],
+          responses: {
+            '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardSuccessResponse' } } } },
+          },
+        },
+      },
       '/api/connector/grok/products/sync-status/{jobId}': {
         get: {
-          summary: 'Get Sync Status',
-          description: 'Check status, error messages, and channel success counts for an asynchronous sync job.',
+          summary: 'Get Sync or Import Job Status',
+          description: 'Check status, error messages, and results for an asynchronous sync or import job.',
           operationId: 'getSyncStatus',
           parameters: [{ name: 'jobId', in: 'path', required: true, schema: { type: 'string' } }],
           responses: {
