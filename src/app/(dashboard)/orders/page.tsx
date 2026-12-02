@@ -17,6 +17,7 @@ import { ManufacturerCsvDialog } from './manufacturer-csv-dialog'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { calculateOrderRefundStats } from '@/lib/order-refunds'
 import { computeReconciledEbayOrderItems } from '@/lib/orders'
+import { computeReconciledShopifyOrderItems } from '@/lib/shopify-orders'
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<{ [key: string]: string | string[] | undefined }> }) {
   const auth = await requireAuth()
@@ -455,7 +456,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     const raw = order.rawPayload as any
     const resolvedBilling = resolveBillingAddress(order)
 
-    // Normalize displayed item pricing for eBay multi-quantity orders if stale
+    // Normalize displayed item pricing for stale eBay or Shopify orders
     let displayItems = order.items
     let displaySubtotal = order.subtotalAmount
     let displayTax = order.taxAmount
@@ -473,6 +474,24 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         )
         displaySubtotal = newSub.toFixed(2)
         displayTax = (reconciled.rawTotal - newSub).toFixed(2)
+      }
+    } else if (order.marketplace === 'shopify') {
+      const reconciled = computeReconciledShopifyOrderItems(order)
+      if (reconciled) {
+        displayItems = reconciled.items.map((item, idx) => ({
+          id: `reconciled-${order.id}-${idx}`,
+          orderId: order.id,
+          companyId: order.companyId,
+          position: String(idx),
+          sku: item.sku,
+          asin: null,
+          title: item.title,
+          quantity: item.quantity.toFixed(2),
+          unitPrice: item.netUnit.toFixed(4),
+          taxRate: item.taxRate.toFixed(4),
+        })) as any
+        displaySubtotal = reconciled.subtotalAmount.toFixed(2)
+        displayTax = reconciled.taxAmount.toFixed(2)
       }
     }
 

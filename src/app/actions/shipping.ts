@@ -833,12 +833,18 @@ export async function generateDhlLabelsAction(
         const isNonEu = !euIso3.includes(destinationIso3)
 
         if (isNonEu) {
-          const items = await db.select({
+          const allDbItems = await db.select({
             orderItem: orderItems,
             product: products
           }).from(orderItems)
           .leftJoin(products, and(eq(orderItems.sku, products.sku), eq(products.companyId, auth.activeCompanyId)))
           .where(eq(orderItems.orderId, order.id))
+
+          const physicalItems = allDbItems.filter((row) => {
+            const upperSku = (row.orderItem.sku || '').trim().toUpperCase()
+            return upperSku !== 'SHIPPING' && upperSku !== 'DISCOUNT'
+          })
+          const items = physicalItems.length > 0 ? physicalItems : allDbItems
 
           const customsCurrency = (order.currency || 'EUR').toUpperCase().slice(0, 3)
           const totalOrderItemsCount = items.reduce((sum, row) => sum + Math.max(1, Math.round(Number(row.orderItem.quantity) || 1)), 0)

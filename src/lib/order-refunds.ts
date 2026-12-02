@@ -31,8 +31,15 @@ export function calculateOrderRefundStats(
   let totalOrderedQty = 0
   const orderedBySku: Record<string, number> = {}
 
+  const isAuxSku = (sku?: string | null) => {
+    const upper = (sku || '').toUpperCase().trim()
+    return upper === 'SHIPPING' || upper === 'DISCOUNT'
+  }
+
   if (items) {
-    for (const item of items) {
+    const productItems = items.filter((item) => !isAuxSku(item.sku))
+    const countableItems = productItems.length > 0 ? productItems : items
+    for (const item of countableItems) {
       const qty = Number(item.quantity || 1)
       totalOrderedQty += qty
       const skuKey = (item.sku || '').toLowerCase().trim()

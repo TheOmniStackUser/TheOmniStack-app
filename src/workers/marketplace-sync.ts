@@ -2063,6 +2063,7 @@ export async function persistOrders(
       }
 
       const isThirdCountry = countryVat?.vatType === 'third_country'
+      const isOssCountry = countryVat?.vatType === 'oss'
 
       // Helper to resolve tax rate for a regular product item
       const isAuxiliaryItem = (sku?: string) => {
@@ -2091,6 +2092,9 @@ export async function persistOrders(
         } else if (effectiveTaxRateSource === 'product') {
           if (productTaxRate !== undefined) return productTaxRate
           if (platformRate !== undefined) return platformRate
+          return defaultVatRate
+        } else if (isOssCountry) {
+          if (platformRate !== undefined && platformRate > 0) return platformRate
           return defaultVatRate
         } else {
           // platform-first:
@@ -2127,13 +2131,20 @@ export async function persistOrders(
       }
 
       // Calculate each item's tax rate and net amounts
+      const resolvedProductRates = Array.from(grossByProductRate.keys())
       const calculatedItems = order.items.map((item) => {
         let appliedRate: number
         if (isAuxiliaryItem(item.sku)) {
-          const hasPlatformRate = typeof item.taxRate === 'number' && !isNaN(item.taxRate) && item.taxRate >= 0
+          const upperSku = (item.sku || '').trim().toUpperCase()
+          const hasPositivePlatformRate = typeof item.taxRate === 'number' && !isNaN(item.taxRate) && item.taxRate > 0
           if (isThirdCountry) {
             appliedRate = 0.00
-          } else if (hasPlatformRate) {
+          } else if (
+            hasPositivePlatformRate &&
+            (upperSku !== 'SHIPPING' ||
+              resolvedProductRates.length === 0 ||
+              resolvedProductRates.some((r) => Math.abs(r - item.taxRate!) < 0.001))
+          ) {
             appliedRate = item.taxRate!
           } else {
             appliedRate = dominantProductTaxRate

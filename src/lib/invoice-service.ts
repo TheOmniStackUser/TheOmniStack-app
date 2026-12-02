@@ -2,12 +2,17 @@ import { db } from '@/db/client'
 import { invoices, invoiceItems } from '@/db/schema/invoices'
 import { orders, orderItems } from '@/db/schema/orders'
 import { companies } from '@/db/schema/companies'
-import { eq, and, desc } from 'drizzle-orm'
+import { vatSettings } from '@/db/schema/vat-settings'
+import { products, productMappings } from '@/db/schema/products'
+import { marketplaceIntegrations } from '@/db/schema/integrations'
+import { eq, and, desc, inArray, or } from 'drizzle-orm'
 import React from 'react'
 import { uploadDocument, buildInvoiceKey } from '@/lib/storage'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { getOrderDisplayNumber } from '@/lib/order-number'
+import { get2LetterCountryCode } from '@/lib/countries'
 import { isAmazonSwitzerlandOrder, computeReconciledEbayOrderItems } from '@/lib/orders'
+import { computeReconciledShopifyOrderItems, isAuxiliaryOrderItemSku } from '@/lib/shopify-orders'
 
 function getCalendarWeek(d: Date): number {
   const target = new Date(d.valueOf())
@@ -182,6 +187,217 @@ async function reconcileEbayOrderItemsIfNeeded(
   order.totalAmount = rawTotal.toFixed(2)
 }
 
+function normalizeSkuCandidates(rawSku: string): string[] {
+  const skus = new Set<string>()
+  const trimmed = rawSku.trim()
+  if (!trimmed) return []
+  skus.add(trimmed)
+  const prefixMatch = trimmed.match(/^(?:AZ|AMZ|FBA|EB|OT)[-_](.+)$/i)
+  if (prefixMatch?.[1]) skus.add(prefixMatch[1])
+  const suffixMatch = trimmed.match(/^(.+)[-_](?:MP|FBA|MV|DE)$/i)
+  if (suffixMatch?.[1]) skus.add(suffixMatch[1])
+  if (prefixMatch?.[1]) {
+    const combined = prefixMatch[1].match(/^(.+)[-_](?:MP|FBA|MV|DE)$/i)
+    if (combined?.[1]) skus.add(combined[1])
+  }
+  return Array.from(skus)
+}
+
+/**
+ * Defensive safeguard for Shopify orders:
+ * Ensures order items include all automatic + code discounts, charged shipping lines,
+ * correct tax-excluded gross prices, and valid VAT rates (never blindly taking 0% tax
+ * from Shopify shops that record 0.00 tax like tinyloaders.de).
+ * Triggers whenever DB item gross or order totals diverge from rawPayload.total_price.
+ */
+export async function reconcileShopifyOrderItemsIfNeeded(
+  order: any,
+  companyId: string,
+  dbClient: any,
+  force = false
+): Promise<boolean> {
+  if (order.marketplace !== 'shopify') return false
+  const raw = order.rawPayload as any
+  if (!raw || !Array.isArray(raw.line_items) || raw.line_items.length === 0) return false
+
+  // Fast pre-check so already-reconciled Shopify orders incur zero extra DB queries
+  if (!force) {
+    const quickCheck = computeReconciledShopifyOrderItems(order)
+    if (!quickCheck) return false
+  }
+
+  // Load company taxRateSource, integration override, country VAT settings, and product catalog tax rates
+  const [comp] = await dbClient
+    .select({ taxRateSource: companies.taxRateSource })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .limit(1)
+
+  let effectiveTaxRateSource: 'platform' | 'product' =
+    (comp?.taxRateSource as 'platform' | 'product') || 'platform'
+
+  if (raw._integrationId || raw._shopDomain) {
+    const integ = raw._integrationId
+      ? await dbClient
+          .select({ metadata: marketplaceIntegrations.metadata })
+          .from(marketplaceIntegrations)
+          .where(
+            and(
+              eq(marketplaceIntegrations.id, raw._integrationId),
+              eq(marketplaceIntegrations.companyId, companyId)
+            )
+          )
+          .limit(1)
+      : await dbClient
+          .select({ metadata: marketplaceIntegrations.metadata })
+          .from(marketplaceIntegrations)
+          .where(
+            and(
+              eq(marketplaceIntegrations.environment, raw._shopDomain),
+              eq(marketplaceIntegrations.companyId, companyId),
+              eq(marketplaceIntegrations.type, 'shopify')
+            )
+          )
+          .limit(1)
+
+    const metaSource = (integ?.[0]?.metadata as any)?.taxRateSource
+    if (metaSource && metaSource !== 'default') {
+      effectiveTaxRateSource = metaSource
+    }
+  }
+
+  const shippingCountryCode = get2LetterCountryCode(
+    order.shippingCountry || raw.shipping_address?.country_code || 'DE'
+  )
+
+  const [countryVat] = await dbClient
+    .select()
+    .from(vatSettings)
+    .where(
+      and(
+        eq(vatSettings.companyId, companyId),
+        eq(vatSettings.countryCode, shippingCountryCode)
+      )
+    )
+    .limit(1)
+
+  let defaultVatRate = 0.19
+  const isThirdCountry = countryVat?.vatType === 'third_country'
+  const isOssCountry = countryVat?.vatType === 'oss'
+  if (countryVat) {
+    if (countryVat.vatType === 'below_threshold') {
+      defaultVatRate = 0.19
+    } else if (countryVat.vatType === 'third_country') {
+      defaultVatRate = 0.0
+    } else {
+      const parsed = parseFloat(countryVat.vatRate)
+      if (Number.isFinite(parsed)) defaultVatRate = parsed
+    }
+  }
+
+  // Lookup catalog product tax rates for raw Shopify line item SKUs
+  const rawSkus: string[] = (raw.line_items || [])
+    .map((li: any) =>
+      li.sku && String(li.sku).trim().length > 0
+        ? String(li.sku).trim()
+        : li.variant_id
+          ? String(li.variant_id)
+          : String(li.id)
+    )
+    .filter((s: string) => Boolean(s && !isAuxiliaryOrderItemSku(s)))
+
+  const allCandidateSkus = Array.from(new Set(rawSkus.flatMap((s) => normalizeSkuCandidates(s))))
+  const productTaxRatesBySku: Record<string, number> = {}
+
+  if (allCandidateSkus.length > 0) {
+    const catalogRows = await dbClient
+      .select({
+        sku: products.sku,
+        taxRate: products.taxRate,
+        mappingSku: productMappings.marketplaceSku,
+        mappingProductId: productMappings.marketplaceProductId,
+      })
+      .from(products)
+      .leftJoin(productMappings, eq(products.id, productMappings.productId))
+      .where(
+        and(
+          eq(products.companyId, companyId),
+          or(
+            inArray(products.sku, allCandidateSkus),
+            inArray(productMappings.marketplaceSku, allCandidateSkus),
+            inArray(productMappings.marketplaceProductId, allCandidateSkus)
+          )
+        )
+      )
+
+    for (const p of catalogRows) {
+      if (p.taxRate !== null && p.taxRate !== undefined) {
+        const parsed = parseFloat(p.taxRate)
+        if (Number.isFinite(parsed)) {
+          if (p.sku) productTaxRatesBySku[p.sku] = parsed
+          if (p.mappingSku) productTaxRatesBySku[p.mappingSku] = parsed
+          if (p.mappingProductId) productTaxRatesBySku[p.mappingProductId] = parsed
+        }
+      }
+    }
+  }
+
+  const reconciled = computeReconciledShopifyOrderItems(order, {
+    defaultVatRate,
+    isThirdCountry,
+    isOssCountry,
+    effectiveTaxRateSource,
+    productTaxRatesBySku,
+    normalizeSku: normalizeSkuCandidates,
+    force,
+  })
+  if (!reconciled) return false
+
+  console.warn(
+    `[InvoiceService] Auto-reconciling Shopify order ${raw.name || order.marketplaceOrderId}: items gross ${reconciled.currentItemsGross.toFixed(2)} -> ${reconciled.totalAmount.toFixed(2)}`
+  )
+
+  const persistReconciliation = async (tx: any) => {
+    await tx.delete(orderItems).where(eq(orderItems.orderId, order.id))
+    const insertedItems = await tx
+      .insert(orderItems)
+      .values(
+        reconciled.items.map((item, idx) => ({
+          orderId: order.id,
+          companyId,
+          position: String(idx),
+          sku: item.sku,
+          title: item.title,
+          quantity: item.quantity.toFixed(2),
+          unitPrice: item.netUnit.toFixed(4),
+          taxRate: item.taxRate.toFixed(4),
+        }))
+      )
+      .returning()
+
+    await tx
+      .update(orders)
+      .set({
+        subtotalAmount: reconciled.subtotalAmount.toFixed(2),
+        taxAmount: reconciled.taxAmount.toFixed(2),
+        totalAmount: reconciled.totalAmount.toFixed(2),
+      })
+      .where(eq(orders.id, order.id))
+
+    return insertedItems
+  }
+
+  const insertedItems = dbClient === db
+    ? await db.transaction(persistReconciliation)
+    : await persistReconciliation(dbClient)
+
+  order.items = insertedItems
+  order.subtotalAmount = reconciled.subtotalAmount.toFixed(2)
+  order.taxAmount = reconciled.taxAmount.toFixed(2)
+  order.totalAmount = reconciled.totalAmount.toFixed(2)
+  return true
+}
+
 /**
  * Automatically creates an invoice for a given order if one doesn't exist yet.
  * Returns the created invoice ID and the storage key of the generated PDF.
@@ -264,6 +480,13 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
     await reconcileEbayOrderItemsIfNeeded(order, companyId, dbClient)
   } catch (reconcileErr) {
     console.warn(`[InvoiceService] eBay order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+  }
+
+  // Self-heal stale Shopify orders (missing discounts, shipping, or tax-excluded pricing)
+  try {
+    await reconcileShopifyOrderItemsIfNeeded(order, companyId, dbClient)
+  } catch (reconcileErr) {
+    console.warn(`[InvoiceService] Shopify order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
   }
 
   const [company] = await dbClient.select().from(companies).where(eq(companies.id, companyId)).limit(1)
