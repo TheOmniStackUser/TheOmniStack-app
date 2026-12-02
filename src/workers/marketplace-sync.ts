@@ -32,6 +32,7 @@ import { ShopwareAdapter } from '@/adapters/marketplace/shopware'
 import { EtsyAdapter } from '@/adapters/marketplace/etsy'
 import type { NormalizedOrder, MarketplaceAdapter } from '@/adapters/marketplace/base'
 import { createInvoiceForOrder, formatDocumentNumber, getDefaultSettings, extractPaymentInfo } from '@/lib/invoice-service'
+import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
 import { isAmazonSwitzerlandOrder } from '@/lib/orders'
 import { formatMarketplaceName } from '@/lib/marketplaces'
 import { get2LetterCountryCode } from '@/lib/countries'
@@ -1044,10 +1045,14 @@ export async function downloadAndSaveMarketplaceInvoice(
         }
       }
 
-      const calculatedSubtotal = order.items.reduce((sum: number, i: any) => sum + (parseFloat(i.unitPrice) * parseFloat(i.quantity)), 0)
-      const calculatedTax = order.items.reduce((sum: number, i: any) => sum + (parseFloat(i.unitPrice) * parseFloat(i.quantity) * parseFloat(i.taxRate)), 0)
-      const calculatedTotal = calculatedSubtotal + calculatedTax
-      const averageTaxRate = calculatedSubtotal > 0 ? (calculatedTax / calculatedSubtotal) : 0.19
+      const targetGross = order.totalAmount ? parseFloat(order.totalAmount) : undefined
+      const anchoredTotals = calculateGrossAnchoredTotals(order.items, {
+        targetGrossTotal: Number.isFinite(targetGross) && (targetGross ?? 0) > 0 ? targetGross : undefined,
+      })
+      const calculatedSubtotal = anchoredTotals.subtotalAmount
+      const calculatedTax = anchoredTotals.taxAmount
+      const calculatedTotal = anchoredTotals.totalAmount
+      const averageTaxRate = anchoredTotals.averageTaxRate
 
       const { isPaid } = extractPaymentInfo(order)
 
@@ -2068,7 +2073,7 @@ export async function persistOrders(
       // Helper to resolve tax rate for a regular product item
       const isAuxiliaryItem = (sku?: string) => {
         const upper = (sku || '').trim().toUpperCase()
-        return upper === 'SHIPPING' || upper === 'DISCOUNT'
+        return upper === 'SHIPPING' || upper === 'DISCOUNT' || upper === 'GIFTWRAP'
       }
 
       const resolveProductTaxRate = (item: typeof order.items[number]): number => {
@@ -2173,9 +2178,20 @@ export async function persistOrders(
         }
       })
 
-      const calculatedSubtotal = calculatedItems.reduce((sum, i) => sum + i.itemNetTotal, 0)
-      const calculatedTax = calculatedItems.reduce((sum, i) => sum + i.itemTaxTotal, 0)
-      const calculatedTotal = calculatedSubtotal + calculatedTax
+      const anchoredOrderTotals = calculateGrossAnchoredTotals(
+        calculatedItems.map((i) => ({
+          quantity: i.quantity,
+          unitPrice: parseFloat(i.netUnitPrice.toFixed(4)),
+          taxRate: i.appliedRate,
+        })),
+        {
+          targetGrossTotal:
+            order.totalAmount && order.totalAmount > 0 ? order.totalAmount : undefined,
+        }
+      )
+      const calculatedSubtotal = anchoredOrderTotals.subtotalAmount
+      const calculatedTax = anchoredOrderTotals.taxAmount
+      const calculatedTotal = anchoredOrderTotals.totalAmount
 
       // Insert Order
       const [inserted] = await tx

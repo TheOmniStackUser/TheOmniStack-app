@@ -18,6 +18,7 @@ import { resolveBillingAddress } from '@/lib/order-address'
 import { calculateOrderRefundStats } from '@/lib/order-refunds'
 import { computeReconciledEbayOrderItems } from '@/lib/orders'
 import { computeReconciledShopifyOrderItems } from '@/lib/shopify-orders'
+import { computeReconciledAmazonOrderItems } from '@/lib/amazon-orders'
 
 export default async function OrdersPage({ searchParams }: { searchParams: Promise<{ [key: string]: string | string[] | undefined }> }) {
   const auth = await requireAuth()
@@ -485,6 +486,24 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           position: String(idx),
           sku: item.sku,
           asin: null,
+          title: item.title,
+          quantity: item.quantity.toFixed(2),
+          unitPrice: item.netUnit.toFixed(4),
+          taxRate: item.taxRate.toFixed(4),
+        })) as any
+        displaySubtotal = reconciled.subtotalAmount.toFixed(2)
+        displayTax = reconciled.taxAmount.toFixed(2)
+      }
+    } else if (order.marketplace === 'amazon') {
+      const reconciled = computeReconciledAmazonOrderItems(order)
+      if (reconciled) {
+        displayItems = reconciled.items.map((item, idx) => ({
+          id: `reconciled-${order.id}-${idx}`,
+          orderId: order.id,
+          companyId: order.companyId,
+          position: String(idx),
+          sku: item.sku,
+          asin: item.asin || null,
           title: item.title,
           quantity: item.quantity.toFixed(2),
           unitPrice: item.netUnit.toFixed(4),

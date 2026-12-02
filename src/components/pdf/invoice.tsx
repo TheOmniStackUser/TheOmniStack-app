@@ -1,6 +1,7 @@
 import React from 'react'
 import { Page, Text, View, Document, StyleSheet, Image, Font } from '@react-pdf/renderer'
 import { format } from 'date-fns'
+import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
 
 const decodeHtmlEntities = (text?: string) => {
   if (!text) return text || ''
@@ -132,6 +133,7 @@ interface InvoiceProps {
   skontoDays?: number
   showServiceDateNote?: boolean
   serviceDate?: string
+  targetGrossTotal?: number
 }
 
 export const InvoiceDocument: React.FC<InvoiceProps> = ({
@@ -160,6 +162,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
   skontoDays = 0,
   showServiceDateNote = false,
   serviceDate,
+  targetGrossTotal,
 }) => {
   const countryCode = (recipient.country || '').toUpperCase()
   const isGerman = countryCode === 'DE' || countryCode === 'DEU' || countryCode === 'GERMANY' || countryCode === 'DEUTSCHLAND'
@@ -281,24 +284,47 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
   const formatPrice = (val: number) => 
     new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(val) + ` ${currency}`
 
-  const rawTotalNet = items.reduce((acc, item) => acc + (item.unitPrice * item.quantity), 0)
-  const discountAmount = rawTotalNet * (discountRate / 100)
-  const totalNet = rawTotalNet - discountAmount
-  
-  const taxesByRate = items.reduce((acc, item) => {
-    const rate = item.taxRate
-    const lineNet = item.unitPrice * item.quantity
-    const discountedLineNet = lineNet * (1 - discountRate / 100)
-    const lineTax = discountedLineNet * rate
-    
-    if (!acc[rate]) acc[rate] = { net: 0, tax: 0 }
-    acc[rate].net += discountedLineNet
-    acc[rate].tax += lineTax
-    return acc
-  }, {} as Record<number, { net: number, tax: number }>)
+  let rawTotalNet: number
+  let discountAmount: number
+  let totalNet: number
+  let taxesByRate: Record<string, { net: number; tax: number }>
+  let totalTax: number
+  let subtotal: number
 
-  const totalTax = Object.values(taxesByRate).reduce((acc, t) => acc + t.tax, 0)
-  const subtotal = totalNet + totalTax // subtotal in PDF context is usually Gross total
+  if (!discountRate) {
+    // Work directly from gross amounts to avoid 1–3 cent rounding drift when converting gross -> net -> gross
+    const anchored = calculateGrossAnchoredTotals(items, { targetGrossTotal })
+    rawTotalNet = anchored.subtotalAmount
+    discountAmount = 0
+    totalNet = anchored.subtotalAmount
+    taxesByRate = Object.fromEntries(
+      Object.entries(anchored.taxesByRate).map(([rate, vals]) => [
+        rate,
+        { net: vals.net, tax: vals.tax },
+      ])
+    )
+    totalTax = anchored.taxAmount
+    subtotal = anchored.totalAmount
+  } else {
+    rawTotalNet = items.reduce((acc, item) => acc + (item.unitPrice * item.quantity), 0)
+    discountAmount = rawTotalNet * (discountRate / 100)
+    totalNet = rawTotalNet - discountAmount
+
+    taxesByRate = items.reduce((acc, item) => {
+      const rate = String(item.taxRate)
+      const lineNet = item.unitPrice * item.quantity
+      const discountedLineNet = lineNet * (1 - discountRate / 100)
+      const lineTax = discountedLineNet * item.taxRate
+
+      if (!acc[rate]) acc[rate] = { net: 0, tax: 0 }
+      acc[rate].net += discountedLineNet
+      acc[rate].tax += lineTax
+      return acc
+    }, {} as Record<string, { net: number; tax: number }>)
+
+    totalTax = Object.values(taxesByRate).reduce((acc, t) => acc + t.tax, 0)
+    subtotal = totalNet + totalTax
+  }
 
   const currentDate = format(date, 'dd.MM.yyyy')
   const senderLineText = `${company.legalName || company.name} - ${company.street} - ${company.zip} ${company.city}`

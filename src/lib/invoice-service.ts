@@ -13,6 +13,8 @@ import { getOrderDisplayNumber } from '@/lib/order-number'
 import { get2LetterCountryCode } from '@/lib/countries'
 import { isAmazonSwitzerlandOrder, computeReconciledEbayOrderItems } from '@/lib/orders'
 import { computeReconciledShopifyOrderItems, isAuxiliaryOrderItemSku } from '@/lib/shopify-orders'
+import { computeReconciledAmazonOrderItems } from '@/lib/amazon-orders'
+import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
 
 function getCalendarWeek(d: Date): number {
   const target = new Date(d.valueOf())
@@ -399,6 +401,178 @@ export async function reconcileShopifyOrderItemsIfNeeded(
 }
 
 /**
+ * Defensive safeguard for Amazon orders:
+ * Ensures order items include charged shipping, shipping discounts, promotion
+ * discounts, and gift wrap from rawPayload.rawItems so invoice gross matches
+ * rawPayload.rawOrder.OrderTotal.
+ */
+export async function reconcileAmazonOrderItemsIfNeeded(
+  order: any,
+  companyId: string,
+  dbClient: any,
+  force = false
+): Promise<boolean> {
+  if (order.marketplace !== 'amazon') return false
+  const raw = order.rawPayload as any
+  if (!raw || !Array.isArray(raw.rawItems) || raw.rawItems.length === 0) return false
+
+  if (!force) {
+    const quickCheck = computeReconciledAmazonOrderItems(order)
+    if (!quickCheck) return false
+  }
+
+  const [comp] = await dbClient
+    .select({ taxRateSource: companies.taxRateSource })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .limit(1)
+
+  let effectiveTaxRateSource: 'platform' | 'product' =
+    (comp?.taxRateSource as 'platform' | 'product') || 'platform'
+
+  const [amazonInteg] = await dbClient
+    .select({ metadata: marketplaceIntegrations.metadata })
+    .from(marketplaceIntegrations)
+    .where(
+      and(
+        eq(marketplaceIntegrations.companyId, companyId),
+        eq(marketplaceIntegrations.type, 'amazon'),
+        eq(marketplaceIntegrations.isActive, true)
+      )
+    )
+    .limit(1)
+
+  const metaSource = (amazonInteg?.metadata as any)?.taxRateSource
+  if (metaSource && metaSource !== 'default') {
+    effectiveTaxRateSource = metaSource
+  }
+
+  const shippingCountryCode = get2LetterCountryCode(
+    order.shippingCountry || raw.rawOrder?.ShippingAddress?.CountryCode || 'DE'
+  )
+
+  const [countryVat] = await dbClient
+    .select()
+    .from(vatSettings)
+    .where(
+      and(
+        eq(vatSettings.companyId, companyId),
+        eq(vatSettings.countryCode, shippingCountryCode)
+      )
+    )
+    .limit(1)
+
+  let defaultVatRate = 0.19
+  const isThirdCountry = countryVat?.vatType === 'third_country'
+  const isOssCountry = countryVat?.vatType === 'oss'
+  if (countryVat) {
+    if (countryVat.vatType === 'below_threshold') {
+      defaultVatRate = 0.19
+    } else if (countryVat.vatType === 'third_country') {
+      defaultVatRate = 0.0
+    } else {
+      const parsed = parseFloat(countryVat.vatRate)
+      if (Number.isFinite(parsed)) defaultVatRate = parsed
+    }
+  }
+
+  const rawSkus: string[] = (raw.rawItems || [])
+    .flatMap((ri: any) => [ri.SellerSKU, ri.ASIN])
+    .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+  const allCandidateSkus = Array.from(new Set(rawSkus.flatMap((s) => normalizeSkuCandidates(s))))
+  const productTaxRatesBySku: Record<string, number> = {}
+
+  if (allCandidateSkus.length > 0) {
+    const catalogRows = await dbClient
+      .select({
+        sku: products.sku,
+        taxRate: products.taxRate,
+        mappingSku: productMappings.marketplaceSku,
+        mappingProductId: productMappings.marketplaceProductId,
+      })
+      .from(products)
+      .leftJoin(productMappings, eq(products.id, productMappings.productId))
+      .where(
+        and(
+          eq(products.companyId, companyId),
+          or(
+            inArray(products.sku, allCandidateSkus),
+            inArray(productMappings.marketplaceSku, allCandidateSkus),
+            inArray(productMappings.marketplaceProductId, allCandidateSkus)
+          )
+        )
+      )
+
+    for (const p of catalogRows) {
+      if (p.taxRate !== null && p.taxRate !== undefined) {
+        const parsed = parseFloat(p.taxRate)
+        if (Number.isFinite(parsed)) {
+          if (p.sku) productTaxRatesBySku[p.sku] = parsed
+          if (p.mappingSku) productTaxRatesBySku[p.mappingSku] = parsed
+          if (p.mappingProductId) productTaxRatesBySku[p.mappingProductId] = parsed
+        }
+      }
+    }
+  }
+
+  const reconciled = computeReconciledAmazonOrderItems(order, {
+    defaultVatRate,
+    isThirdCountry,
+    isOssCountry,
+    effectiveTaxRateSource,
+    productTaxRatesBySku,
+    normalizeSku: normalizeSkuCandidates,
+    force,
+  })
+  if (!reconciled) return false
+
+  console.warn(
+    `[InvoiceService] Auto-reconciling Amazon order ${order.marketplaceOrderId}: items gross ${reconciled.currentItemsGross.toFixed(2)} -> ${reconciled.totalAmount.toFixed(2)}`
+  )
+
+  const persistReconciliation = async (tx: any) => {
+    await tx.delete(orderItems).where(eq(orderItems.orderId, order.id))
+    const insertedItems = await tx
+      .insert(orderItems)
+      .values(
+        reconciled.items.map((item, idx) => ({
+          orderId: order.id,
+          companyId,
+          position: String(idx),
+          sku: item.sku,
+          asin: item.asin || null,
+          title: item.title,
+          quantity: item.quantity.toFixed(2),
+          unitPrice: item.netUnit.toFixed(4),
+          taxRate: item.taxRate.toFixed(4),
+        }))
+      )
+      .returning()
+
+    await tx
+      .update(orders)
+      .set({
+        subtotalAmount: reconciled.subtotalAmount.toFixed(2),
+        taxAmount: reconciled.taxAmount.toFixed(2),
+        totalAmount: reconciled.totalAmount.toFixed(2),
+      })
+      .where(eq(orders.id, order.id))
+
+    return insertedItems
+  }
+
+  const insertedItems = dbClient === db
+    ? await db.transaction(persistReconciliation)
+    : await persistReconciliation(dbClient)
+
+  order.items = insertedItems
+  order.subtotalAmount = reconciled.subtotalAmount.toFixed(2)
+  order.taxAmount = reconciled.taxAmount.toFixed(2)
+  order.totalAmount = reconciled.totalAmount.toFixed(2)
+  return true
+}
+
+/**
  * Automatically creates an invoice for a given order if one doesn't exist yet.
  * Returns the created invoice ID and the storage key of the generated PDF.
  * 
@@ -487,6 +661,13 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
     await reconcileShopifyOrderItemsIfNeeded(order, companyId, dbClient)
   } catch (reconcileErr) {
     console.warn(`[InvoiceService] Shopify order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+  }
+
+  // Self-heal stale Amazon orders (missing shipping, shipping discounts, or promotions)
+  try {
+    await reconcileAmazonOrderItemsIfNeeded(order, companyId, dbClient)
+  } catch (reconcileErr) {
+    console.warn(`[InvoiceService] Amazon order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
   }
 
   const [company] = await dbClient.select().from(companies).where(eq(companies.id, companyId)).limit(1)
@@ -654,6 +835,10 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
         skontoDays: metadata.skontoDays,
         showServiceDateNote: metadata.showServiceDateNote,
         serviceDate: metadata.serviceDate,
+        targetGrossTotal:
+          !metadata.discountRate && order.totalAmount && parseFloat(order.totalAmount) > 0
+            ? parseFloat(order.totalAmount)
+            : undefined,
       }) as any
     )
   }
@@ -710,20 +895,16 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
       }
     }
 
-    let calculatedSubtotal = order.items.reduce((sum: number, i: typeof orderItems.$inferSelect) => sum + (parseFloat(i.unitPrice) * parseFloat(i.quantity)), 0)
-    let calculatedTax = order.items.reduce((sum: number, i: typeof orderItems.$inferSelect) => sum + (parseFloat(i.unitPrice) * parseFloat(i.quantity) * parseFloat(i.taxRate)), 0)
-    let calculatedTotal = calculatedSubtotal + calculatedTax
-
-    // Reconcile with order amounts to prevent 1-cent rounding drift from marketplace gross prices
-    if (order.totalAmount && Math.abs(calculatedTotal - parseFloat(order.totalAmount)) <= 0.03) {
-      calculatedTotal = parseFloat(order.totalAmount)
-      if (order.subtotalAmount && order.taxAmount) {
-        calculatedSubtotal = parseFloat(order.subtotalAmount)
-        calculatedTax = parseFloat(order.taxAmount)
-      } else {
-        calculatedTax = calculatedTotal - calculatedSubtotal
-      }
-    }
+    const targetOrderGross =
+      !metadata.discountRate && order.totalAmount && parseFloat(order.totalAmount) > 0
+        ? parseFloat(order.totalAmount)
+        : undefined
+    const anchoredTotals = calculateGrossAnchoredTotals(order.items, {
+      targetGrossTotal: targetOrderGross,
+    })
+    const calculatedSubtotal = anchoredTotals.subtotalAmount
+    const calculatedTax = anchoredTotals.taxAmount
+    const calculatedTotal = anchoredTotals.totalAmount
 
     const [newInvoice] = await tx
       .insert(invoices)
@@ -1002,6 +1183,10 @@ export async function regenerateInvoicePdf(invoiceId: string, companyId: string)
         skontoDays: metadata.skontoDays,
         showServiceDateNote: metadata.showServiceDateNote,
         serviceDate: metadata.serviceDate,
+        targetGrossTotal:
+          !metadata.discountRate && invoice.totalAmount && parseFloat(invoice.totalAmount) > 0
+            ? parseFloat(invoice.totalAmount)
+            : undefined,
       }) as any
     )
   }

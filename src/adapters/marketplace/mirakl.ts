@@ -1067,11 +1067,20 @@ export class MiraklAdapter implements MarketplaceAdapter {
       }
 
       const listData = await listResponse.json()
+      const flatDocs = Array.isArray(listData.order_documents) ? listData.order_documents : []
       const orderData = listData.orders?.find((o: any) => o.order_id === marketplaceOrderId)
-      const invoiceDoc = orderData?.documents?.find((d: any) => d.type_code === 'INVOICE')
+      const nestedDocs = Array.isArray(orderData?.documents) ? orderData.documents : []
+      const allDocs = [
+        ...flatDocs.filter((d: any) => !d.order_id || d.order_id === marketplaceOrderId),
+        ...nestedDocs,
+      ]
+      const invoiceDoc = allDocs.find((d: any) => {
+        const docType = String(d?.type || d?.type_code || '').toUpperCase()
+        return docType === 'CUSTOMER_INVOICE' || docType === 'INVOICE'
+      })
 
       if (!invoiceDoc) {
-        console.log(`[MiraklAdapter:${this.marketplace}] No document with type_code 'INVOICE' found for order ${marketplaceOrderId}`)
+        console.log(`[MiraklAdapter:${this.marketplace}] No invoice document found for order ${marketplaceOrderId}`)
         return null
       }
 
