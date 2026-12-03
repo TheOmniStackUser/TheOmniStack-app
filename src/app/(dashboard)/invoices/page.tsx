@@ -57,6 +57,8 @@ export default async function InvoicesPage({
         documentType: invoices.documentType,
         originalInvoiceNumber: originalInvoice.invoiceNumber,
         originalInvoiceCreatedAt: originalInvoice.createdAt,
+        originalInvoiceStatus: originalInvoice.status,
+        originalInvoiceTotalAmount: originalInvoice.totalAmount,
         dueAt: invoices.dueAt,
         paidAt: invoices.paidAt,
         draftName: invoices.draftName,

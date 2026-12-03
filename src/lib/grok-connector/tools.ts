@@ -1,13 +1,13 @@
 import { db } from '@/db/client'
 import { orders, orderItems, orderStatusEnum } from '@/db/schema/orders'
-import { invoices, invoiceItems } from '@/db/schema/invoices'
+import { invoices, invoiceItems, invoiceLogs } from '@/db/schema/invoices'
 import { products, productMappings, unmappedMarketplaceProducts, productSyncLogs, syncJobs } from '@/db/schema/products'
 import { returnsLog, returnedItems } from '@/db/schema/returns'
 import { customers } from '@/db/schema/customers'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { companies } from '@/db/schema/companies'
 import { eq, and, or, desc, sql, ilike, inArray, gte, lte, ne, isNotNull } from 'drizzle-orm'
-import { createInvoiceForOrder, getDefaultSettings, formatDocumentNumber } from '@/lib/invoice-service'
+import { createInvoiceForOrder, getDefaultSettings, formatDocumentNumber, generateNextStornoNumber, regenerateInvoicePdf } from '@/lib/invoice-service'
 import { executeRefund } from '@/lib/refund-service'
 import { auditLog } from '@/lib/audit'
 import { calculateChannelPrice, getChannelPriceRule } from '@/lib/pricing-rules'
@@ -1760,53 +1760,109 @@ export async function executeTool(
 
       case 'cancel_invoice': {
         const companyId = ctx.companyId
-        const [invoice] = await db
-          .select()
-          .from(invoices)
-          .where(and(eq(invoices.companyId, companyId), eq(invoices.id, params.invoiceId)))
-          .limit(1)
-
-        if (!invoice) return { success: false, error: `Invoice '${params.invoiceId}' not found.` }
-        if (invoice.status === 'cancelled') return { success: false, error: 'Invoice is already cancelled.' }
-
-        // GoBD-compliant cancellation creates a credit note
-        const [creditNote] = await db
-          .insert(invoices)
-          .values({
-            companyId,
-            invoiceNumber: invoice.invoiceNumber,
-            documentType: 'invoice',
-            status: 'issued',
-            recipientName: invoice.recipientName,
-            recipientCompany: invoice.recipientCompany,
-            recipientStreet: invoice.recipientStreet,
-            recipientZip: invoice.recipientZip,
-            recipientCity: invoice.recipientCity,
-            recipientCountry: invoice.recipientCountry,
-            recipientEmail: invoice.recipientEmail,
-            currency: invoice.currency,
-            subtotalAmount: (-Number(invoice.subtotalAmount)).toFixed(2),
-            taxAmount: (-Number(invoice.taxAmount)).toFixed(2),
-            totalAmount: (-Number(invoice.totalAmount)).toFixed(2),
-            taxRate: invoice.taxRate,
-            isCreditNote: true,
-            cancelsInvoiceId: invoice.id,
-            issuedAt: new Date(),
+        const cancelResult = await db.transaction(async (tx) => {
+          const invoice = await tx.query.invoices.findFirst({
+            where: and(eq(invoices.companyId, companyId), eq(invoices.id, params.invoiceId)),
+            with: { items: true },
           })
-          .returning()
 
-        // Mark original invoice as cancelled
-        await db
-          .update(invoices)
-          .set({ status: 'cancelled' })
-          .where(eq(invoices.id, invoice.id))
+          if (!invoice) return { success: false as const, error: `Invoice '${params.invoiceId}' not found.` }
+          if (invoice.status === 'cancelled') return { success: false as const, error: 'Invoice is already cancelled.' }
+          if (invoice.documentType !== 'invoice') return { success: false as const, error: 'Only invoices and credit notes can be cancelled.' }
+
+          const stornoNumber = await generateNextStornoNumber(tx, companyId, invoice.invoiceNumber)
+
+          // GoBD-compliant cancellation creates a linked Storno document with its own unique number
+          const [creditNote] = await tx
+            .insert(invoices)
+            .values({
+              companyId,
+              invoiceNumber: stornoNumber,
+              documentType: 'invoice',
+              status: 'issued',
+              recipientName: invoice.recipientName,
+              recipientCompany: invoice.recipientCompany,
+              recipientAddressAddition: invoice.recipientAddressAddition,
+              recipientPhone: invoice.recipientPhone,
+              recipientStreet: invoice.recipientStreet,
+              recipientZip: invoice.recipientZip,
+              recipientCity: invoice.recipientCity,
+              recipientCountry: invoice.recipientCountry,
+              recipientEmail: invoice.recipientEmail,
+              currency: invoice.currency,
+              subtotalAmount: invoice.subtotalAmount,
+              taxAmount: invoice.taxAmount,
+              totalAmount: invoice.totalAmount,
+              taxRate: invoice.taxRate,
+              isCreditNote: !invoice.isCreditNote,
+              cancelsInvoiceId: invoice.id,
+              dueAt: new Date(),
+              issuedAt: new Date(),
+            })
+            .returning()
+
+          if (invoice.items.length > 0) {
+            await tx.insert(invoiceItems).values(
+              invoice.items.map((item, index) => ({
+                invoiceId: creditNote.id,
+                companyId,
+                position: (index + 1).toString(),
+                sku: item.sku,
+                description: item.description,
+                quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                taxRate: item.taxRate,
+                lineTotal: item.lineTotal,
+              }))
+            )
+          }
+
+          await tx
+            .update(invoices)
+            .set({ status: 'cancelled' })
+            .where(eq(invoices.id, invoice.id))
+
+          await tx.insert(invoiceLogs).values([
+            {
+              invoiceId: invoice.id,
+              companyId,
+              userId: ctx.userId || null,
+              action: 'edited',
+              note: `Rechnung wurde storniert. Stornobeleg ${stornoNumber} wurde erstellt.`,
+            },
+            {
+              invoiceId: creditNote.id,
+              companyId,
+              userId: ctx.userId || null,
+              action: 'edited',
+              note: `Stornobeleg für ${invoice.isCreditNote ? 'Gutschrift' : 'Rechnung'} ${invoice.invoiceNumber} erstellt.`,
+            },
+          ])
+
+          return {
+            success: true as const,
+            originalInvoiceId: invoice.id,
+            cancellationCreditNoteId: creditNote.id,
+            invoiceNumber: creditNote.invoiceNumber,
+          }
+        })
+
+        if (!cancelResult.success) {
+          return cancelResult
+        }
+
+        try {
+          await regenerateInvoicePdf(cancelResult.cancellationCreditNoteId, companyId)
+        } catch (pdfErr) {
+          console.error('[Grok cancel_invoice] Failed to generate PDF:', pdfErr)
+        }
 
         return {
           success: true,
           data: {
-            originalInvoiceId: invoice.id,
-            cancellationCreditNoteId: creditNote.id,
-            invoiceNumber: creditNote.invoiceNumber,
+            originalInvoiceId: cancelResult.originalInvoiceId,
+            cancellationCreditNoteId: cancelResult.cancellationCreditNoteId,
+            invoiceNumber: cancelResult.invoiceNumber,
             status: 'cancelled',
           },
         }

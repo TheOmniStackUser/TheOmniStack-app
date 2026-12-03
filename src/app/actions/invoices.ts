@@ -6,7 +6,7 @@ import { invoices } from '@/db/schema/invoices'
 import { orders } from '@/db/schema/orders'
 import { eq, and, isNull, desc } from 'drizzle-orm'
 import { getDocumentUrl } from '@/lib/storage'
-import { createInvoiceForOrder, regenerateInvoicePdf, getDefaultSettings, formatDocumentNumber } from '@/lib/invoice-service'
+import { createInvoiceForOrder, regenerateInvoicePdf, getDefaultSettings, formatDocumentNumber, generateNextStornoNumber } from '@/lib/invoice-service'
 import { generateZugferdXml } from '@/lib/e-invoice'
 import { companies } from '@/db/schema/companies'
 import { invoiceItems, invoiceLogs } from '@/db/schema/invoices'
@@ -378,9 +378,14 @@ export async function getInvoiceDetailsAction(invoiceId: string) {
 
   if (invoice) {
     const targetInvoiceId = invoice.cancelsInvoiceId || invoiceId;
-    const linkedOrder = await db.query.orders.findFirst({
+    let linkedOrder = await db.query.orders.findFirst({
       where: eq(orders.invoiceId, targetInvoiceId)
     })
+    if (!linkedOrder && invoice.originalInvoice?.cancelsInvoiceId) {
+      linkedOrder = await db.query.orders.findFirst({
+        where: eq(orders.invoiceId, invoice.originalInvoice.cancelsInvoiceId)
+      })
+    }
 
     return {
       invoice: {
@@ -524,17 +529,8 @@ export async function cancelInvoiceAction(invoiceId: string) {
       if (invoice.documentType !== 'invoice') throw new Error('Nur Rechnungen können storniert werden')
       // Removed restriction on cancelling credit notes so users can cancel Gutschriften too
 
-      // 2. Fetch company document settings
-      const [company] = await tx
-        .select()
-        .from(companies)
-        .where(eq(companies.id, companyId))
-        .for('update')
-      if (!company) throw new Error('Mandant nicht gefunden')
-
-      // 3. Generate cancellation invoice number (Stornonummer)
-      // For cancellations, the Storno invoice number is exactly the same as the original invoice's number.
-      const cancelsInvoiceNumber = invoice.invoiceNumber
+      // 2 & 3. Generate a unique Storno number from the company's creditNote number range (GoBD: never reuse original number)
+      const cancelsInvoiceNumber = await generateNextStornoNumber(tx, companyId, invoice.invoiceNumber)
 
 
       // 4. Create new invoice as a Storno document (cancelling invoice -> credit note; cancelling credit note -> offsetting invoice)

@@ -123,6 +123,7 @@ interface InvoiceProps {
   paymentMethod?: string
   isPaid?: boolean
   isCreditNote?: boolean
+  isStorno?: boolean
   customText?: string
   taxOption?: string
   documentType?: 'invoice' | 'quote' | 'delivery_note'
@@ -149,6 +150,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
   items,
   currency = 'EUR',
   isCreditNote = false,
+  isStorno = false,
   paymentMethod,
   isPaid,
   customText,
@@ -167,6 +169,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
   const countryCode = (recipient.country || '').toUpperCase()
   const isGerman = countryCode === 'DE' || countryCode === 'DEU' || countryCode === 'GERMANY' || countryCode === 'DEUTSCHLAND'
   const lang = isGerman ? 'de' : (company.internationalLanguage === 'de' ? 'de' : 'en')
+  const stornoDoc = Boolean(cancelsInvoiceNumber && (isStorno || invoiceNumber === cancelsInvoiceNumber))
   const factor = cancelsInvoiceNumber && isCreditNote ? -1 : 1
 
   const getCountryName = (code: string, currentLang: string) => {
@@ -419,7 +422,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
                 <Text style={styles.valueBold}>{customerNumber}</Text>
               </View>
               <View style={styles.row}>
-                <Text style={styles.label}>{cancelsInvoiceNumber ? 'Storno' : t.invoiceNr}</Text>
+                <Text style={styles.label}>{stornoDoc ? 'Storno' : (isCreditNote ? t.creditNoteNr : t.invoiceNr)}</Text>
                 <Text style={styles.valueBold}>{invoiceNumber}</Text>
               </View>
               {orderNumber && (
@@ -452,7 +455,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
 
         <View style={styles.titleBlock} fixed>
           <Text style={styles.mainTitle}>
-            {cancelsInvoiceNumber && invoiceNumber === cancelsInvoiceNumber
+            {stornoDoc
               ? (!isCreditNote
                   ? `Storno ${invoiceNumber} zu Gutschrift ${cancelsInvoiceNumber} vom ${format(new Date(cancelsInvoiceDate!), 'dd.MM.yyyy')}`
                   : `Storno-Rechnung ${invoiceNumber} zu Rechnung ${cancelsInvoiceNumber} vom ${format(new Date(cancelsInvoiceDate!), 'dd.MM.yyyy')}`)
@@ -466,7 +469,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
             </Text>
           )}
           
-          {cancelsInvoiceNumber && invoiceNumber !== cancelsInvoiceNumber && (
+          {cancelsInvoiceNumber && !stornoDoc && (
             <Text style={{ fontSize: 10, fontStyle: 'italic', marginTop: 5 }}>
               {lang === 'de' 
                 ? `Gutschrift zu Rechnung ${cancelsInvoiceNumber} vom ${format(new Date(cancelsInvoiceDate!), 'dd.MM.yyyy')}`

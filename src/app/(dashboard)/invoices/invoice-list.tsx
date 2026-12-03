@@ -42,6 +42,8 @@ interface Invoice {
   documentType: string
   originalInvoiceNumber?: string | null
   originalInvoiceCreatedAt?: Date | null
+  originalInvoiceStatus?: string | null
+  originalInvoiceTotalAmount?: string | null
   dueAt?: Date | string | null
   paidAt?: Date | string | null
   draftName?: string | null
@@ -943,8 +945,31 @@ export function InvoiceList({
     }
   }
 
+  const isStornoDocument = (invoice: {
+    cancelsInvoiceId?: string | null
+    invoiceNumber?: string | null
+    originalInvoiceNumber?: string | null
+    isCreditNote?: boolean | null
+    totalAmount?: string | number | null
+    originalInvoiceStatus?: string | null
+    originalInvoiceTotalAmount?: string | number | null
+  }) => {
+    if (!invoice.cancelsInvoiceId) return false
+    if (invoice.originalInvoiceNumber && invoice.invoiceNumber === invoice.originalInvoiceNumber) return true
+    if (!invoice.isCreditNote) return true
+    if (
+      invoice.originalInvoiceStatus === 'cancelled' &&
+      invoice.originalInvoiceTotalAmount !== undefined &&
+      invoice.originalInvoiceTotalAmount !== null &&
+      Math.abs(Math.abs(Number(invoice.totalAmount)) - Math.abs(Number(invoice.originalInvoiceTotalAmount))) < 0.01
+    ) {
+      return true
+    }
+    return false
+  }
+
   const getInvoiceTypeLabel = (invoice: Invoice) => {
-    if (invoice.cancelsInvoiceId && invoice.invoiceNumber === invoice.originalInvoiceNumber) {
+    if (isStornoDocument(invoice)) {
       return 'Storno'
     }
     if (invoice.isCreditNote) {
@@ -1183,7 +1208,7 @@ export function InvoiceList({
       } else if (activeFilters.documentType === 'credit_note') {
         if (!invoice.isCreditNote) return false
       } else if (activeFilters.documentType === 'storno') {
-        if (invoice.status !== 'cancelled' && !invoice.cancelsInvoiceId) return false
+        if (invoice.status !== 'cancelled' && !isStornoDocument(invoice)) return false
       }
     }
 
@@ -1737,14 +1762,14 @@ export function InvoiceList({
                       </div>
                       {invoice.cancelsInvoiceId && invoice.originalInvoiceNumber && (
                         <span className={`text-[10px] font-bold mt-0.5 ${
-                          invoice.invoiceNumber === invoice.originalInvoiceNumber ? 'text-rose-600' : 'text-amber-600'
+                          isStornoDocument(invoice) ? 'text-rose-600' : 'text-amber-600'
                         }`}>
-                          {invoice.invoiceNumber === invoice.originalInvoiceNumber ? 'Storno' : 'Gutschrift'} zu {invoice.originalInvoiceNumber} vom {format(new Date(invoice.originalInvoiceCreatedAt!), 'dd.MM.yyyy')}
+                          {isStornoDocument(invoice) ? 'Storno' : 'Gutschrift'} zu {invoice.originalInvoiceNumber} vom {format(new Date(invoice.originalInvoiceCreatedAt!), 'dd.MM.yyyy')}
                         </span>
                       )}
                       {invoice.status === 'cancelled' && (
                         <span className="text-[10px] text-red-600 font-bold mt-0.5">
-                          Storniert (Stornobeleg: gleiche Nr.)
+                          Storniert (Stornobeleg erstellt)
                         </span>
                       )}
                       {invoice.status !== 'draft' && (
@@ -1793,7 +1818,7 @@ export function InvoiceList({
                           </span>
                         )
                       }
-                      if (invoice.cancelsInvoiceId && invoice.invoiceNumber === invoice.originalInvoiceNumber) {
+                      if (isStornoDocument(invoice)) {
                         return (
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-rose-50 text-rose-700 border border-rose-100">
                             Storno
@@ -2443,18 +2468,29 @@ export function InvoiceList({
                         })()}
                       </p>
 
-                      {details.invoice.cancelsInvoiceId && details.invoice.originalInvoice && (
-                        <div className={`mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold border uppercase tracking-wide ${
-                          details.invoice.invoiceNumber === details.invoice.originalInvoice.invoiceNumber
-                            ? 'bg-rose-50 text-rose-700 border-rose-100'
-                            : 'bg-amber-50 text-amber-700 border-amber-100'
-                        }`}>
-                          {details.invoice.invoiceNumber === details.invoice.originalInvoice.invoiceNumber
-                            ? `Storno zu ${details.invoice.originalInvoice.invoiceNumber} vom ${format(new Date(details.invoice.originalInvoice.createdAt), 'dd.MM.yyyy')}`
-                            : `Gutschrift zu ${details.invoice.originalInvoice.invoiceNumber} vom ${format(new Date(details.invoice.originalInvoice.createdAt), 'dd.MM.yyyy')}`
-                          }
-                        </div>
-                      )}
+                      {details.invoice.cancelsInvoiceId && details.invoice.originalInvoice && (() => {
+                        const detailIsStorno = isStornoDocument({
+                          cancelsInvoiceId: details.invoice.cancelsInvoiceId,
+                          invoiceNumber: details.invoice.invoiceNumber,
+                          originalInvoiceNumber: details.invoice.originalInvoice.invoiceNumber,
+                          isCreditNote: details.invoice.isCreditNote,
+                          totalAmount: details.invoice.totalAmount,
+                          originalInvoiceStatus: details.invoice.originalInvoice.status,
+                          originalInvoiceTotalAmount: details.invoice.originalInvoice.totalAmount,
+                        })
+                        return (
+                          <div className={`mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold border uppercase tracking-wide ${
+                            detailIsStorno
+                              ? 'bg-rose-50 text-rose-700 border-rose-100'
+                              : 'bg-amber-50 text-amber-700 border-amber-100'
+                          }`}>
+                            {detailIsStorno
+                              ? `Storno zu ${details.invoice.originalInvoice.invoiceNumber} vom ${format(new Date(details.invoice.originalInvoice.createdAt), 'dd.MM.yyyy')}`
+                              : `Gutschrift zu ${details.invoice.originalInvoice.invoiceNumber} vom ${format(new Date(details.invoice.originalInvoice.createdAt), 'dd.MM.yyyy')}`
+                            }
+                          </div>
+                        )
+                      })()}
                       {details.invoice.status === 'cancelled' && (
                         <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-100 uppercase tracking-wide">
                           Rechnung storniert (Stornobeleg vorhanden)

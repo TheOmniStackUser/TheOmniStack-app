@@ -54,6 +54,72 @@ export function formatDocumentNumber(
     .replace(/%nummer%/g, numStr)
 }
 
+/**
+ * Generates a GoBD-compliant, unique Storno document number from the company's
+ * creditNote number range (never reusing the original document's number).
+ * Must be called inside a DB transaction (`tx`).
+ */
+export async function generateNextStornoNumber(
+  tx: any,
+  companyId: string,
+  originalInvoiceNumber: string
+): Promise<string> {
+  const [company] = await tx
+    .select()
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .for('update')
+
+  if (!company) {
+    throw new Error('Mandant nicht gefunden')
+  }
+
+  const dbSettings = (company.documentNumberSettings as any) || {}
+  const config = dbSettings.creditNote || getDefaultSettings('creditNote', company)
+
+  const numberExists = async (candidate: string): Promise<boolean> => {
+    if (candidate === originalInvoiceNumber) return true
+    const existing = await tx
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(and(eq(invoices.companyId, companyId), eq(invoices.invoiceNumber, candidate)))
+      .limit(1)
+    return existing.length > 0
+  }
+
+  if (config && config.auto) {
+    let nextNum = parseInt(config.next, 10) || 1
+    const padding = config.padding || 5
+    let candidate = formatDocumentNumber(config.format, nextNum, padding, '', '')
+
+    while (await numberExists(candidate)) {
+      nextNum++
+      candidate = formatDocumentNumber(config.format, nextNum, padding, '', '')
+    }
+
+    const updatedSettings = {
+      ...dbSettings,
+      creditNote: {
+        ...config,
+        next: (nextNum + 1).toString(),
+      },
+    }
+    await tx
+      .update(companies)
+      .set({ documentNumberSettings: updatedSettings, updatedAt: new Date() })
+      .where(eq(companies.id, companyId))
+
+    return candidate
+  }
+
+  let candidate = `STO-${originalInvoiceNumber}`
+  let suffix = 2
+  while (await numberExists(candidate)) {
+    candidate = `STO-${originalInvoiceNumber}-${suffix++}`
+  }
+  return candidate
+}
+
 export function getDefaultSettings(
   settingsKey: 'invoice' | 'quote' | 'creditNote' | 'deliveryNote' | 'purchaseOrder',
   company: { nextInvoiceNumber?: string; nextDeliveryNoteNumber?: string }
@@ -1191,6 +1257,17 @@ export async function regenerateInvoicePdf(invoiceId: string, companyId: string)
         currency: invoice.currency,
         paymentMethod: paymentInfo.paymentMethod,
         isCreditNote: invoice.isCreditNote || false,
+        isStorno: Boolean(
+          invoice.cancelsInvoiceId &&
+          invoice.originalInvoice &&
+          (invoice.invoiceNumber === invoice.originalInvoice.invoiceNumber ||
+            !invoice.isCreditNote ||
+            (invoice.originalInvoice.status === 'cancelled' &&
+              Math.abs(
+                Math.abs(Number(invoice.totalAmount)) -
+                  Math.abs(Number(invoice.originalInvoice.totalAmount))
+              ) < 0.01))
+        ),
         documentType: invoice.documentType || 'invoice',
         cancelsInvoiceNumber: invoice.originalInvoice?.invoiceNumber || undefined,
         cancelsInvoiceDate: invoice.originalInvoice?.createdAt || undefined,

@@ -6,6 +6,7 @@ import { returnsLog } from '../src/db/schema/returns'
 import { eq, and } from 'drizzle-orm'
 import {
   formatDocumentNumber,
+  generateNextStornoNumber,
   getDefaultSettings,
   regenerateInvoicePdf,
 } from '../src/lib/invoice-service'
@@ -170,12 +171,13 @@ async function main() {
       now
     )
 
-    // 1. Cancel GS-20095 and create its Storno document
+    // 1. Cancel GS-20095 and create its Storno document with a unique Storno number
+    const stornoNumber = await generateNextStornoNumber(tx, gs20095.companyId, gs20095.invoiceNumber)
     const [stornoRow] = await tx
       .insert(invoices)
       .values({
         companyId: gs20095.companyId,
-        invoiceNumber: gs20095.invoiceNumber,
+        invoiceNumber: stornoNumber,
         status: 'issued',
         documentType: 'invoice',
         recipientName: gs20095.recipientName,
