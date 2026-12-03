@@ -4,10 +4,12 @@ import { useState } from 'react'
 import { saveMarketplaceAutomationAction } from '@/app/actions/settings'
 import { RefreshCw, CheckCircle2, CloudUpload, Download, AlertCircle, Mail } from 'lucide-react'
 import { CollapsibleSection } from '@/components/collapsible-section'
+import { formatMarketplaceName } from '@/lib/marketplaces'
 
 type Integration = {
   id: string
   type: string
+  environment?: string | null
   autoInvoice: boolean
   uploadInvoice: boolean
   metadata?: unknown
@@ -155,6 +157,9 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
   }
 
   const getLabel = (int: Integration) => {
+    if (int.type === 'shopify') {
+      return formatMarketplaceName(int, marketplaceIntegrations)
+    }
     if (int.type === 'mirakl_custom') {
       const customName = getMarketplaceMetadata(int.metadata).customName
       return customName ? `${customName} (Mirakl)` : 'Anderer Mirakl Marktplatz'
@@ -225,122 +230,46 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
               const autoEmailInvoice = !!metadata.autoEmailInvoice
 
               return (
-                <div key={int.id} className="p-5 rounded-2xl border border-gray-100 bg-gray-50/30 flex flex-col lg:row md:flex-row md:items-center justify-between gap-6 transition-all hover:bg-gray-50/50">
-                  <div className="flex items-center gap-4">
-                    <div className="w-10 h-10 rounded-xl bg-white border border-gray-200 flex items-center justify-center shadow-sm">
-                      {int.type === 'amazon' ? (
-                        <span className="font-bold text-orange-500 text-xs">AMZ</span>
-                      ) : int.type === 'otto' ? (
-                        <span className="font-bold text-red-500 text-xs">OTTO</span>
-                      ) : int.type === 'aboutyou' ? (
-                        <span className="font-bold text-black text-xs">AY</span>
-                      ) : int.type === 'kaufland' ? (
-                        <span className="font-bold text-rose-600 text-xs">KLD</span>
-                      ) : int.type === 'ebay' ? (
-                        <span className="font-bold text-blue-600 text-xs">EBAY</span>
-                      ) : (
-                        <RefreshCw className="text-blue-500 w-5 h-5" />
-                      )}
-                    </div>
-                    <div>
-                      <h4 className="font-bold text-gray-900 leading-tight">{getLabel(int)}</h4>
-                      <p className="text-[10px] text-gray-400 font-mono mt-1 uppercase tracking-wider">ID: {int.id.slice(0, 8)}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-4">
-                    {cannotCreateInvoice && (
-                      <div className="px-3 py-1 bg-amber-50 text-amber-700 text-[10px] font-bold rounded-lg border border-amber-200 uppercase tracking-tight">
-                        {getLabel(int)} erstellt eigene Rechnungen
+                <div
+                  key={int.id}
+                  className="p-4 sm:p-5 rounded-2xl border border-gray-200/80 bg-gray-50/40 flex flex-col gap-3.5 transition-all hover:bg-gray-50/80"
+                >
+                  {/* Top Row: Marketplace Identity + Tax Source Selector */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-white border border-gray-200 flex items-center justify-center shadow-sm shrink-0">
+                        {int.type === 'amazon' ? (
+                          <span className="font-bold text-orange-500 text-xs">AMZ</span>
+                        ) : int.type === 'otto' ? (
+                          <span className="font-bold text-red-500 text-xs">OTTO</span>
+                        ) : int.type === 'aboutyou' ? (
+                          <span className="font-bold text-black text-xs">AY</span>
+                        ) : int.type === 'kaufland' ? (
+                          <span className="font-bold text-rose-600 text-xs">KLD</span>
+                        ) : int.type === 'ebay' ? (
+                          <span className="font-bold text-blue-600 text-xs">EBAY</span>
+                        ) : (
+                          <RefreshCw className="text-blue-500 w-5 h-5" />
+                        )}
                       </div>
-                    )}
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-gray-900 leading-tight truncate">{getLabel(int)}</h4>
+                        <p className="text-[10px] text-gray-400 font-mono mt-0.5 uppercase tracking-wider">ID: {int.id.slice(0, 8)}</p>
+                      </div>
+                    </div>
 
-                    <div className="flex gap-2">
-                      {showDownload && (
-                        <button
-                          onClick={() => handleToggle(int.id, 'downloadInvoice', downloadInvoice)}
-                          disabled={loadingId === `${int.id}-downloadInvoice` || isAutoInvoiceActive}
-                          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                            downloadInvoice 
-                              ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
-                              : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
-                          } ${isAutoInvoiceActive ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
-                        >
-                          <Download size={14} />
-                          {loadingId === `${int.id}-downloadInvoice` ? '...' : 'Auto-Download'}
-                        </button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {cannotCreateInvoice && (
+                        <div className="px-2.5 py-1 bg-amber-50 text-amber-700 text-[10px] font-bold rounded-lg border border-amber-200 uppercase tracking-tight whitespace-nowrap">
+                          {getLabel(int)} erstellt eigene Rechnungen
+                        </div>
                       )}
-
-                      <button
-                        onClick={() => handleToggle(int.id, 'autoInvoice', int.autoInvoice)}
-                        disabled={loadingId === `${int.id}-autoInvoice` || cannotCreateInvoice || isDownloadActive}
-                        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                          int.autoInvoice 
-                            ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
-                            : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
-                        } ${(cannotCreateInvoice || isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
-                      >
-                        <CheckCircle2 size={14} />
-                        {loadingId === `${int.id}-autoInvoice` ? '...' : 'Auto-Rechnung'}
-                      </button>
-
-                      <button
-                        onClick={() => handleToggle(int.id, 'uploadInvoice', int.uploadInvoice)}
-                        disabled={loadingId === `${int.id}-uploadInvoice` || cannotCreateInvoice || isDownloadActive}
-                        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                          int.uploadInvoice 
-                            ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
-                            : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
-                        } ${(cannotCreateInvoice || isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
-                      >
-                        <CloudUpload size={14} />
-                        {loadingId === `${int.id}-uploadInvoice` ? '...' : 'Auto-Upload'}
-                      </button>
-
-                      <button
-                        onClick={() => handleToggle(int.id, 'autoEmailInvoice', autoEmailInvoice)}
-                        disabled={loadingId === `${int.id}-autoEmailInvoice` || (cannotCreateInvoice && !isDownloadActive)}
-                        title="Rechnung nach Versand bzw. Labeldruck automatisch per E-Mail an den Kunden senden"
-                        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                          autoEmailInvoice 
-                            ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
-                            : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
-                        } ${(cannotCreateInvoice && !isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
-                      >
-                        <Mail size={14} />
-                        {loadingId === `${int.id}-autoEmailInvoice` ? '...' : 'Auto-Mail'}
-                      </button>
-
-                      <button
-                        onClick={() => handleToggle(int.id, 'autoCreditNote', !!metadata.autoCreditNote)}
-                        disabled={loadingId === `${int.id}-autoCreditNote`}
-                        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                          metadata.autoCreditNote
-                            ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
-                            : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
-                        }`}
-                      >
-                        <RefreshCw size={14} />
-                        {loadingId === `${int.id}-autoCreditNote` ? '...' : 'Auto-Gutschrift'}
-                      </button>
-
-                      <button
-                        onClick={() => handleToggle(int.id, 'autoRefund', !!metadata.autoRefund)}
-                        disabled={loadingId === `${int.id}-autoRefund`}
-                        className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-                          metadata.autoRefund
-                            ? 'bg-green-600 border-green-600 text-white shadow-md shadow-green-200' 
-                            : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
-                        }`}
-                      >
-                        <RefreshCw size={14} />
-                        {loadingId === `${int.id}-autoRefund` ? '...' : 'Auto-Erstattung'}
-                      </button>
 
                       <select
                         value={(metadata.taxRateSource as string) || 'default'}
                         onChange={(e) => handleTaxRateSourceChange(int.id, e.target.value as any)}
-                        className="px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                        aria-label={`Steuersatz-Quelle für ${getLabel(int)}`}
+                        className="px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer shrink-0"
                         title="Steuersatz-Quelle für diesen Marktplatz"
                       >
                         <option value="default">Steuer: Standard</option>
@@ -348,6 +277,96 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
                         <option value="product">Steuer: TheOmniStack</option>
                       </select>
                     </div>
+                  </div>
+
+                  {/* Bottom Row: Wrapping Automation Toggle Buttons */}
+                  <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-gray-200/60">
+                    {showDownload && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggle(int.id, 'downloadInvoice', downloadInvoice)}
+                        disabled={loadingId === `${int.id}-downloadInvoice` || isAutoInvoiceActive}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${
+                          downloadInvoice
+                            ? 'bg-green-600 border-green-600 text-white shadow-sm shadow-green-200'
+                            : 'bg-white border-gray-200 text-slate-700 hover:border-gray-300 hover:bg-gray-50'
+                        } ${isAutoInvoiceActive ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
+                      >
+                        <Download size={14} className="shrink-0" />
+                        {loadingId === `${int.id}-downloadInvoice` ? '...' : 'Auto-Download'}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(int.id, 'autoInvoice', int.autoInvoice)}
+                      disabled={loadingId === `${int.id}-autoInvoice` || cannotCreateInvoice || isDownloadActive}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${
+                        int.autoInvoice
+                          ? 'bg-green-600 border-green-600 text-white shadow-sm shadow-green-200'
+                          : 'bg-white border-gray-200 text-slate-700 hover:border-gray-300 hover:bg-gray-50'
+                      } ${(cannotCreateInvoice || isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
+                    >
+                      <CheckCircle2 size={14} className="shrink-0" />
+                      {loadingId === `${int.id}-autoInvoice` ? '...' : 'Auto-Rechnung'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(int.id, 'uploadInvoice', int.uploadInvoice)}
+                      disabled={loadingId === `${int.id}-uploadInvoice` || cannotCreateInvoice || isDownloadActive}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${
+                        int.uploadInvoice
+                          ? 'bg-green-600 border-green-600 text-white shadow-sm shadow-green-200'
+                          : 'bg-white border-gray-200 text-slate-700 hover:border-gray-300 hover:bg-gray-50'
+                      } ${(cannotCreateInvoice || isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
+                    >
+                      <CloudUpload size={14} className="shrink-0" />
+                      {loadingId === `${int.id}-uploadInvoice` ? '...' : 'Auto-Upload'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(int.id, 'autoEmailInvoice', autoEmailInvoice)}
+                      disabled={loadingId === `${int.id}-autoEmailInvoice` || (cannotCreateInvoice && !isDownloadActive)}
+                      title="Rechnung nach Versand bzw. Labeldruck automatisch per E-Mail an den Kunden senden"
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${
+                        autoEmailInvoice
+                          ? 'bg-green-600 border-green-600 text-white shadow-sm shadow-green-200'
+                          : 'bg-white border-gray-200 text-slate-700 hover:border-gray-300 hover:bg-gray-50'
+                      } ${(cannotCreateInvoice && !isDownloadActive) ? 'opacity-40 cursor-not-allowed grayscale' : ''}`}
+                    >
+                      <Mail size={14} className="shrink-0" />
+                      {loadingId === `${int.id}-autoEmailInvoice` ? '...' : 'Auto-Mail'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(int.id, 'autoCreditNote', !!metadata.autoCreditNote)}
+                      disabled={loadingId === `${int.id}-autoCreditNote`}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${
+                        metadata.autoCreditNote
+                          ? 'bg-green-600 border-green-600 text-white shadow-sm shadow-green-200'
+                          : 'bg-white border-gray-200 text-slate-700 hover:border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      <RefreshCw size={14} className="shrink-0" />
+                      {loadingId === `${int.id}-autoCreditNote` ? '...' : 'Auto-Gutschrift'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(int.id, 'autoRefund', !!metadata.autoRefund)}
+                      disabled={loadingId === `${int.id}-autoRefund`}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${
+                        metadata.autoRefund
+                          ? 'bg-green-600 border-green-600 text-white shadow-sm shadow-green-200'
+                          : 'bg-white border-gray-200 text-slate-700 hover:border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      <RefreshCw size={14} className="shrink-0" />
+                      {loadingId === `${int.id}-autoRefund` ? '...' : 'Auto-Erstattung'}
+                    </button>
                   </div>
                 </div>
               )

@@ -45,6 +45,7 @@ export default async function SettingsPage(props: {
       .select({
         id: marketplaceIntegrations.id,
         type: marketplaceIntegrations.type,
+        environment: marketplaceIntegrations.environment,
         autoInvoice: marketplaceIntegrations.autoInvoice,
         uploadInvoice: marketplaceIntegrations.uploadInvoice,
         metadata: marketplaceIntegrations.metadata

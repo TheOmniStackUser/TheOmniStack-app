@@ -1694,8 +1694,12 @@ export async function executeTool(
             paidAt: invoices.paidAt,
             isCreditNote: invoices.isCreditNote,
             createdAt: invoices.createdAt,
+            marketplace: orders.marketplace,
+            marketplaceOrderId: orders.marketplaceOrderId,
+            orderDate: orders.marketplacePurchaseDate,
           })
           .from(invoices)
+          .leftJoin(orders, eq(orders.invoiceId, invoices.id))
           .where(and(...conditions))
           .orderBy(desc(invoices.createdAt))
           .limit(limit)
