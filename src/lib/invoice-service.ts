@@ -1072,10 +1072,26 @@ export async function regenerateInvoicePdf(invoiceId: string, companyId: string)
   const [company] = await db.select().from(companies).where(eq(companies.id, companyId)).limit(1)
   if (!company) throw new Error('Company not found')
 
-  // Find associated order to get order number and payment info
-  const order = await db.query.orders.findFirst({
+  // Find associated order to get order number and payment info (walking cancellation chain if needed)
+  let order = await db.query.orders.findFirst({
     where: eq(orders.invoiceId, invoiceId)
   })
+  if (!order && invoice.cancelsInvoiceId) {
+    let currentCancelId: string | null = invoice.cancelsInvoiceId
+    for (let depth = 0; depth < 3 && !order && currentCancelId; depth++) {
+      order = await db.query.orders.findFirst({
+        where: eq(orders.invoiceId, currentCancelId)
+      })
+      if (!order) {
+        const parentInv: { cancelsInvoiceId: string | null } | undefined =
+          await db.query.invoices.findFirst({
+            where: eq(invoices.id, currentCancelId),
+            columns: { cancelsInvoiceId: true }
+          })
+        currentCancelId = parentInv?.cancelsInvoiceId || null
+      }
+    }
+  }
 
   // Dynamic imports for PDF generation
   const { renderToBuffer } = await import('@react-pdf/renderer')

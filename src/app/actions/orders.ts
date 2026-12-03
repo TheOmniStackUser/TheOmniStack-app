@@ -898,6 +898,9 @@ export async function refundOrderAction(orderId: string) {
     const itemsToRefund: { sku: string; quantity: number }[] = []
     const skuMap = new Map<string, { sku: string; quantity: number }>()
     for (const item of allocatedItems) {
+      if (order.marketplace === 'shopify' && (item.sku || '').toUpperCase().trim() === 'DISCOUNT') {
+        continue
+      }
       if (item.remainingQtyToRefund > 0) {
         const sku = item.sku || 'UNKNOWN'
         const existing = skuMap.get(sku)

@@ -1315,18 +1315,22 @@ export function OrdersTable({
   }
 
   const handleOpenRefundItems = (order: any) => {
-    const stats = calculateOrderRefundStats(order.items, order.returns)
-    const allocated = allocateRefundsToOrderItems(order.items || [], stats.refundedBySku)
+    const refundableOrderItems = (order.items || []).filter(
+      (oi: any) => (oi.sku || '').toUpperCase().trim() !== 'DISCOUNT'
+    )
+    const stats = calculateOrderRefundStats(refundableOrderItems, order.returns)
+    const allocated = allocateRefundsToOrderItems(refundableOrderItems, stats.refundedBySku)
 
     const inputs = allocated.map((orderItem: any) => {
+      const isShipping = (orderItem.sku || '').toUpperCase().trim() === 'SHIPPING'
       const orderQty = Number(orderItem.quantity) || 1
       return {
         sku: orderItem.sku || 'N/A',
         title: orderItem.title,
         orderQty,
-        returnedQty: orderItem.allocatedRefund,
-        refundQty: orderItem.remainingQtyToRefund,
-        restock: true
+        returnedQty: isShipping ? 0 : orderItem.allocatedRefund,
+        refundQty: isShipping ? 0 : orderItem.remainingQtyToRefund,
+        restock: !isShipping
       }
     })
     

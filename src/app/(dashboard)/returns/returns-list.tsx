@@ -214,8 +214,11 @@ export function ReturnsList({
         // Cache the order details so the modal can display order notes
         setOrderDetailsCache(prev => ({ ...prev, [log.id]: orderDetails }))
         
-        // Match order items with returned items
-        const inputs = orderDetails.items.map((orderItem: any) => {
+        // Match order items with returned items (skip DISCOUNT auxiliary lines)
+        const inputs = orderDetails.items
+          .filter((orderItem: any) => (orderItem.sku || '').toUpperCase().trim() !== 'DISCOUNT')
+          .map((orderItem: any) => {
+          const isShipping = (orderItem.sku || '').toUpperCase().trim() === 'SHIPPING'
           const orderSku = (orderItem.sku || '').toLowerCase()
           const matchingScannedItem = log.items.find(item => {
             const scannedSku = (item.skuOrProductName || '').toLowerCase()
@@ -224,7 +227,7 @@ export function ReturnsList({
             const normalize = (s: string) => s.replace(/[l1i]/g, '1').replace(/[o0]/g, '0')
             return normalize(scannedSku) === normalize(orderSku)
           })
-          const returnedQty = matchingScannedItem ? matchingScannedItem.quantity : 0
+          const returnedQty = isShipping ? 0 : (matchingScannedItem ? matchingScannedItem.quantity : 0)
           const condition = matchingScannedItem?.condition || 'new'
           const isNew = condition.toLowerCase() === 'new' || condition.toLowerCase() === 'neu'
           
@@ -234,7 +237,7 @@ export function ReturnsList({
             orderQty: Number(orderItem.quantity) || 1,
             returnedQty,
             refundQty: returnedQty, // default to the returned quantity
-            restock: isNew
+            restock: !isShipping && isNew
           }
         })
         

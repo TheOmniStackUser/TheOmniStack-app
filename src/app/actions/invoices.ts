@@ -537,7 +537,7 @@ export async function cancelInvoiceAction(invoiceId: string) {
       const cancelsInvoiceNumber = invoice.invoiceNumber
 
 
-      // 4. Create new invoice as a credit note (cancellation)
+      // 4. Create new invoice as a Storno document (cancelling invoice -> credit note; cancelling credit note -> offsetting invoice)
       const [cancellationInvoice] = await tx
         .insert(invoices)
         .values({
@@ -546,6 +546,9 @@ export async function cancelInvoiceAction(invoiceId: string) {
           status: 'issued',
           documentType: 'invoice',
           recipientName: invoice.recipientName,
+          recipientCompany: invoice.recipientCompany,
+          recipientAddressAddition: invoice.recipientAddressAddition,
+          recipientPhone: invoice.recipientPhone,
           recipientStreet: invoice.recipientStreet,
           recipientZip: invoice.recipientZip,
           recipientCity: invoice.recipientCity,
@@ -556,7 +559,7 @@ export async function cancelInvoiceAction(invoiceId: string) {
           taxAmount: invoice.taxAmount,
           totalAmount: invoice.totalAmount,
           taxRate: invoice.taxRate,
-          isCreditNote: true,
+          isCreditNote: !invoice.isCreditNote,
           cancelsInvoiceId: invoice.id,
           dueAt: new Date(),
           issuedAt: new Date()

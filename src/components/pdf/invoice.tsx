@@ -167,7 +167,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
   const countryCode = (recipient.country || '').toUpperCase()
   const isGerman = countryCode === 'DE' || countryCode === 'DEU' || countryCode === 'GERMANY' || countryCode === 'DEUTSCHLAND'
   const lang = isGerman ? 'de' : (company.internationalLanguage === 'de' ? 'de' : 'en')
-  const factor = cancelsInvoiceNumber ? -1 : 1
+  const factor = cancelsInvoiceNumber && isCreditNote ? -1 : 1
 
   const getCountryName = (code: string, currentLang: string) => {
     const names: Record<string, { de: string, en: string }> = {
@@ -453,7 +453,9 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
         <View style={styles.titleBlock} fixed>
           <Text style={styles.mainTitle}>
             {cancelsInvoiceNumber && invoiceNumber === cancelsInvoiceNumber
-              ? `Storno-Rechnung ${invoiceNumber} zu Rechnung ${cancelsInvoiceNumber} vom ${format(new Date(cancelsInvoiceDate!), 'dd.MM.yyyy')}`
+              ? (!isCreditNote
+                  ? `Storno ${invoiceNumber} zu Gutschrift ${cancelsInvoiceNumber} vom ${format(new Date(cancelsInvoiceDate!), 'dd.MM.yyyy')}`
+                  : `Storno-Rechnung ${invoiceNumber} zu Rechnung ${cancelsInvoiceNumber} vom ${format(new Date(cancelsInvoiceDate!), 'dd.MM.yyyy')}`)
               : (isCreditNote ? t.creditNoteTitle : (documentType === 'quote' ? t.quoteTitle : t.invoiceTitle)) + ' ' + invoiceNumber
             }
           </Text>

@@ -62,8 +62,8 @@ export default async function InvoicesPage({
         draftName: invoices.draftName,
       })
       .from(invoices)
-      .leftJoin(orders, or(eq(invoices.id, orders.invoiceId), eq(invoices.cancelsInvoiceId, orders.invoiceId)))
       .leftJoin(originalInvoice, eq(invoices.cancelsInvoiceId, originalInvoice.id))
+      .leftJoin(orders, or(eq(invoices.id, orders.invoiceId), eq(invoices.cancelsInvoiceId, orders.invoiceId), eq(originalInvoice.cancelsInvoiceId, orders.invoiceId)))
       .where(and(
         eq(invoices.companyId, auth.activeCompanyId),
         eq(invoices.documentType, 'invoice')

@@ -304,6 +304,21 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     refundItems: { sku: string; quantity: number; title?: string }[],
     rawOrderPayload?: unknown
   ): Promise<boolean> {
+    const result = await this.refundOrderWithDetails(marketplaceOrderId, refundItems, rawOrderPayload)
+    return result.success
+  }
+
+  async refundOrderWithDetails(
+    marketplaceOrderId: string,
+    refundItems: { sku: string; quantity: number; title?: string }[],
+    rawOrderPayload?: unknown,
+    options?: { recordedShopifyRefundIds?: Set<string> }
+  ): Promise<{
+    success: boolean
+    shopifyRefund?: any
+    shopifyOrder?: any
+    alreadyRefundedOnShopify?: boolean
+  }> {
     console.log(`[Shopify] Refunding order ${marketplaceOrderId}...`)
     try {
       // 1. Fetch order from DB to get companyId
@@ -337,7 +352,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         'Content-Type': 'application/json',
       }
 
-      // 4. Fetch the latest order details from Shopify to get up-to-date line_items and financial status
+      // 4. Fetch the latest order details from Shopify to get up-to-date line_items, refunds and financial status
       console.log(`[Shopify] Fetching latest order details from Shopify API for ${marketplaceOrderId}...`)
       let shopifyOrder: any = null
       try {
@@ -360,6 +375,10 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       if (!shopifyOrder || !shopifyOrder.line_items) {
         throw new Error(`Keine Shopify Line Items für Bestellung ${marketplaceOrderId} gefunden.`)
       }
+
+      const wantsShippingRefund = refundItems.some(
+        (item) => (item.sku || '').trim().toUpperCase() === 'SHIPPING' && item.quantity > 0
+      )
 
       // 5. Map SKU or Line Item ID or Variant ID to Shopify line_item IDs
       const refundLineItems: { line_item_id: number; quantity: number; restock_type: string }[] = []
@@ -428,9 +447,51 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         })
       }
 
-      if (refundLineItems.length === 0) {
+      if (refundLineItems.length === 0 && !wantsShippingRefund) {
         console.warn(`[Shopify] No valid line items to refund.`)
         throw new Error(`Keine passenden Artikel in der Shopify-Bestellung gefunden (SKU: ${refundItems.map(i => i.sku).join(', ')}).`)
+      }
+
+      // Check if the requested items were ALREADY refunded directly in Shopify Admin
+      // (and not yet recorded as a credit note in returnsLog)
+      const existingRefunds: any[] = Array.isArray(shopifyOrder.refunds) ? shopifyOrder.refunds : []
+      if (existingRefunds.length > 0 && refundLineItems.length > 0) {
+        const refundedQtyByLineItemId = new Map<string, number>()
+        for (const ref of existingRefunds) {
+          for (const rli of ref.refund_line_items || []) {
+            const key = String(rli.line_item_id)
+            refundedQtyByLineItemId.set(key, (refundedQtyByLineItemId.get(key) || 0) + Number(rli.quantity || 0))
+          }
+        }
+
+        const alreadyRefundedOnShopify = refundLineItems.some((req) => {
+          const li = shopifyOrder.line_items.find((x: any) => String(x.id) === String(req.line_item_id))
+          const orderedQty = Number(li?.quantity || 0)
+          const alreadyRefunded = refundedQtyByLineItemId.get(String(req.line_item_id)) || 0
+          return orderedQty - alreadyRefunded < req.quantity
+        })
+
+        if (alreadyRefundedOnShopify) {
+          const recordedIds = options?.recordedShopifyRefundIds || new Set<string>()
+          const requestedIds = new Set(refundLineItems.map((r) => String(r.line_item_id)))
+          const matchingExisting = [...existingRefunds]
+            .reverse()
+            .find((ref) => {
+              if (recordedIds.has(String(ref.id))) return false
+              const refLineIds = (ref.refund_line_items || []).map((rli: any) => String(rli.line_item_id))
+              return refLineIds.some((id: string) => requestedIds.has(id))
+            })
+
+          if (matchingExisting) {
+            console.log(`[Shopify] Found existing unrecorded Shopify refund ${matchingExisting.id} for order ${marketplaceOrderId}. Reusing authoritative Shopify refund without double-refunding.`)
+            return {
+              success: true,
+              shopifyRefund: matchingExisting,
+              shopifyOrder,
+              alreadyRefundedOnShopify: true,
+            }
+          }
+        }
       }
 
       // 6. Calculate refund with Shopify to retrieve suggested monetary transactions
@@ -442,7 +503,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
           headers,
           body: JSON.stringify({
             refund: {
-              shipping: { full_refund: false },
+              shipping: { full_refund: wantsShippingRefund },
               refund_line_items: refundLineItems
             }
           })
@@ -469,7 +530,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       }
 
       // 7. Robust Fallback: If calculate.json did not return transactions, but the order is paid, lookup parent transaction
-      if (transactions.length === 0 && (shopifyOrder.financial_status === 'paid' || shopifyOrder.financial_status === 'partially_paid')) {
+      if (transactions.length === 0 && (shopifyOrder.financial_status === 'paid' || shopifyOrder.financial_status === 'partially_paid' || shopifyOrder.financial_status === 'partially_refunded')) {
         console.log(`[Shopify] Calculate returned no transactions for paid order ${marketplaceOrderId}. Attempting fallback via order transactions...`)
         try {
           const txRes = await fetch(`${shopUrl}/admin/api/2024-01/orders/${marketplaceOrderId}/transactions.json`, {
@@ -480,12 +541,26 @@ export class ShopifyAdapter implements MarketplaceAdapter {
             const txData = await txRes.json()
             const parentTx = (txData.transactions || []).find((t: any) => (t.kind === 'sale' || t.kind === 'capture') && t.status === 'success')
             if (parentTx) {
+              const taxesIncluded = shopifyOrder.taxes_included !== false
               let refundAmount = 0
               for (const rli of refundLineItems) {
                 const li = shopifyOrder.line_items.find((item: any) => item.id === rli.line_item_id)
                 if (li) {
-                  const price = parseFloat(li.price || '0')
-                  refundAmount += price * rli.quantity
+                  const rawPrice = parseFloat(li.price || '0')
+                  const liQty = Math.max(1, Number(li.quantity || 1))
+                  const allocSum = (li.discount_allocations || []).reduce((s: number, a: any) => s + parseFloat(a?.amount || '0'), 0)
+                  const lineDisc = allocSum > 0 ? allocSum : parseFloat(li.total_discount || '0')
+                  const liTax = !taxesIncluded ? (li.tax_lines || []).reduce((s: number, tl: any) => s + parseFloat(tl?.price || '0'), 0) : 0
+                  const discountedUnit = (rawPrice * liQty - lineDisc + liTax) / liQty
+                  refundAmount += discountedUnit * rli.quantity
+                }
+              }
+              if (wantsShippingRefund) {
+                for (const sl of shopifyOrder.shipping_lines || []) {
+                  if (sl?.is_removed) continue
+                  const shipPrice = parseFloat(sl.discounted_price ?? sl.price ?? '0')
+                  const shipTax = !taxesIncluded ? (sl.tax_lines || []).reduce((s: number, tl: any) => s + parseFloat(tl?.price || '0'), 0) : 0
+                  refundAmount += shipPrice + shipTax
                 }
               }
               if (refundAmount > 0) {
@@ -511,7 +586,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
           currency: shopifyOrder.currency || 'EUR',
           notify: true,
           note: 'OmniScan Return Refund',
-          shipping: { full_refund: false },
+          shipping: { full_refund: wantsShippingRefund },
           refund_line_items: refundLineItems
         }
       }
@@ -540,8 +615,9 @@ export class ShopifyAdapter implements MarketplaceAdapter {
             body: JSON.stringify(refundPayload)
           })
           if (retryRes.ok) {
+            const retryData = await retryRes.json().catch(() => ({}))
             console.log(`[Shopify] Refund retry without transactions succeeded for order ${marketplaceOrderId}`)
-            return true
+            return { success: true, shopifyRefund: retryData?.refund, shopifyOrder }
           }
           const retryErrText = await retryRes.text()
           console.error(`[Shopify] Refund retry failed: ${retryRes.status} - ${retryErrText}`)
@@ -550,8 +626,9 @@ export class ShopifyAdapter implements MarketplaceAdapter {
         throw new Error(`Shopify Refund API Error: ${errText}`)
       }
 
+      const refundData = await refundRes.json().catch(() => ({}))
       console.log(`[Shopify] Refund processed successfully for order ${marketplaceOrderId}`)
-      return true
+      return { success: true, shopifyRefund: refundData?.refund, shopifyOrder }
     } catch (error) {
       console.error(`[Shopify] Error during refund:`, error)
       throw error

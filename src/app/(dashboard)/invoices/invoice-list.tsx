@@ -1179,7 +1179,7 @@ export function InvoiceList({
     // Filter by Document Type
     if (activeFilters.documentType !== 'all') {
       if (activeFilters.documentType === 'invoice') {
-        if (invoice.isCreditNote || invoice.status === 'cancelled') return false
+        if (invoice.isCreditNote || invoice.status === 'cancelled' || !!invoice.cancelsInvoiceId) return false
       } else if (activeFilters.documentType === 'credit_note') {
         if (!invoice.isCreditNote) return false
       } else if (activeFilters.documentType === 'storno') {
@@ -1861,7 +1861,9 @@ export function InvoiceList({
                     )}
                     <span className="shrink-0">
                       {new Intl.NumberFormat('de-DE', { style: 'currency', currency: invoice.currency }).format(
-                        invoice.cancelsInvoiceId ? -Number(invoice.totalAmount) : Number(invoice.totalAmount)
+                        invoice.cancelsInvoiceId
+                          ? (invoice.isCreditNote ? -Number(invoice.totalAmount) : Number(invoice.totalAmount))
+                          : Number(invoice.totalAmount)
                       )}
                     </span>
                   </div>
@@ -1871,7 +1873,9 @@ export function InvoiceList({
                     {(invoice.openAmount !== undefined && invoice.openAmount > 0) || (invoice.openAmount === undefined && !isPaid(invoice)) ? (
                       <span className="shrink-0 text-slate-900 font-bold">
                         {new Intl.NumberFormat('de-DE', { style: 'currency', currency: invoice.currency }).format(
-                          invoice.cancelsInvoiceId ? -(invoice.openAmount || Number(invoice.totalAmount)) : (invoice.openAmount || Number(invoice.totalAmount))
+                          invoice.cancelsInvoiceId
+                            ? (invoice.isCreditNote ? -(invoice.openAmount || Number(invoice.totalAmount)) : (invoice.openAmount || Number(invoice.totalAmount)))
+                            : (invoice.openAmount || Number(invoice.totalAmount))
                         )}
                       </span>
                     ) : (

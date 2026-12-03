@@ -4,10 +4,24 @@ import { orders } from '@/db/schema/orders'
 import { invoices, invoiceItems, invoiceLogs } from '@/db/schema/invoices'
 import { companies } from '@/db/schema/companies'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
+import { vatSettings } from '@/db/schema/vat-settings'
 import { eq, and, or, ilike } from 'drizzle-orm'
 import { buildInvoiceKey, uploadDocument } from '@/lib/storage'
-import { createInvoiceForOrder, getDefaultSettings, formatDocumentNumber } from '@/lib/invoice-service'
+import {
+  createInvoiceForOrder,
+  getDefaultSettings,
+  formatDocumentNumber,
+  reconcileShopifyOrderItemsIfNeeded,
+} from '@/lib/invoice-service'
 import { getAdapterForIntegration } from '@/workers/marketplace-sync'
+import { getOrderDisplayNumber } from '@/lib/order-number'
+import { get2LetterCountryCode } from '@/lib/countries'
+import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
+import { isAuxiliaryOrderItemSku } from '@/lib/shopify-orders'
+import {
+  buildCreditNoteFromShopifyRefund,
+  buildDiscountedShopifyFallbackCreditNote,
+} from '@/lib/shopify-refunds'
 import React from 'react'
 import { after } from 'next/server'
 
@@ -65,6 +79,15 @@ export async function executeRefund({
 
   if (!order) {
     throw new Error(`Bestellung ${returnEntry.orderNumber} wurde im System nicht gefunden.`)
+  }
+
+  // Ensure Shopify order items & tax rates are reconciled before computing refund amounts
+  if (order.marketplace === 'shopify') {
+    try {
+      await reconcileShopifyOrderItemsIfNeeded(order, companyId, db)
+    } catch (reconcileErr) {
+      console.warn(`[RefundService] Shopify order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+    }
   }
 
   // Find active marketplace integration
@@ -197,8 +220,29 @@ export async function executeRefund({
   let newCreditNoteInvoiceId = ''
   let pdfBuffer: Buffer | null = null
 
+  // Collect already-recorded Shopify refund IDs for this order to prevent matching an already-credited refund
+  const recordedShopifyRefundIds = new Set<string>()
+  if (order.marketplace === 'shopify') {
+    const priorReturns = await db
+      .select({ status: returnsLog.status, metadata: returnsLog.metadata })
+      .from(returnsLog)
+      .where(and(eq(returnsLog.orderId, order.id), eq(returnsLog.companyId, companyId)))
+    for (const pr of priorReturns) {
+      const refId = (pr.metadata as any)?.shopifyRefundId
+      if (pr.status === 'bearbeitet' && refId) {
+        recordedShopifyRefundIds.add(String(refId))
+      }
+    }
+  }
+
   // 7. API Refund Trigger
   let apiSuccess = false
+  let shopifyRefundResult: {
+    shopifyRefund?: any
+    shopifyOrder?: any
+    alreadyRefundedOnShopify?: boolean
+  } | null = null
+
   if (integration) {
     const adapter = getAdapterForIntegration(integration)
     if (adapter && adapter.refundOrder) {
@@ -212,6 +256,19 @@ export async function executeRefund({
         if (receiveResult === 'ACCEPTED') {
           console.log(`[RefundService] Return was received and accepted (refunded) successfully via Returns API. Skipping Order Refund API.`)
           apiSuccess = true
+        } else if (
+          integration.type === 'shopify' &&
+          typeof (adapter as any).refundOrderWithDetails === 'function'
+        ) {
+          console.log(`[RefundService] Triggering Shopify API refund (with details) for order ${order.marketplaceOrderId}...`)
+          const res = await (adapter as any).refundOrderWithDetails(
+            order.marketplaceOrderId,
+            itemsToRefund,
+            order.rawPayload,
+            { recordedShopifyRefundIds }
+          )
+          apiSuccess = Boolean(res?.success)
+          shopifyRefundResult = res
         } else {
           console.log(`[RefundService] Triggering API refund for marketplace ${order.marketplace}...`)
           apiSuccess = await adapter.refundOrder(
@@ -222,6 +279,24 @@ export async function executeRefund({
         }
         if (apiSuccess) {
           console.log(`[RefundService] API refund processed successfully on marketplace.`)
+
+          if (shopifyRefundResult?.shopifyOrder && order.marketplace === 'shopify') {
+            try {
+              const prevRaw = (order.rawPayload as any) || {}
+              const updatedRaw = {
+                ...shopifyRefundResult.shopifyOrder,
+                ...(prevRaw._shopDomain ? { _shopDomain: prevRaw._shopDomain } : {}),
+                ...(prevRaw._integrationId ? { _integrationId: prevRaw._integrationId } : {}),
+              }
+              await db
+                .update(orders)
+                .set({ rawPayload: updatedRaw, updatedAt: new Date() })
+                .where(eq(orders.id, order.id))
+              order.rawPayload = updatedRaw
+            } catch (rawErr) {
+              console.warn(`[RefundService] Could not persist refreshed Shopify rawPayload:`, rawErr)
+            }
+          }
           
           if (integration.type === 'otto') {
             const downloadInvoice = !!(integration.metadata as any)?.downloadInvoice
@@ -268,12 +343,15 @@ export async function executeRefund({
     }
   }
 
-  // 4. Map and calculate refunded items & EUR totals based on order items (for all marketplaces)
-  const creditNoteItems: { sku: string; title: string; quantity: number; unitPrice: number; taxRate: number; description: string }[] = []
+  // 4. Map and calculate refunded items & EUR totals
+  let creditNoteItems: { sku: string; title: string; quantity: number; unitPrice: number; taxRate: number; description: string }[] = []
   const refundedItemsSummary: { sku: string; quantity: number; restock: boolean; amountEur: number }[] = []
   let subtotalAmount = 0
   let taxAmount = 0
   let totalAmount = 0
+  let averageTaxRate = 0
+  let shopifyRefundId: string | undefined
+  let shopifyTargetGrossTotal: number | undefined
 
   const orderCurrency = (order.currency || 'EUR').toUpperCase()
   const integrationMeta = (integration?.metadata ?? null) as {
@@ -288,55 +366,162 @@ export async function executeRefund({
       ? Number(priceSyncMeta.exchangeRate)
       : 1
 
-  for (const refundItem of itemsToRefund) {
-    if (refundItem.quantity <= 0) continue
-
-    const matchedOrderItem = order.items.find(
-      item => item.sku?.toLowerCase() === refundItem.sku.toLowerCase()
+  if (order.marketplace === 'shopify') {
+    const rawShopifyOrder = shopifyRefundResult?.shopifyOrder || (order.rawPayload as any) || {}
+    const shippingCountryCode = get2LetterCountryCode(
+      order.shippingCountry || rawShopifyOrder?.shipping_address?.country_code || 'DE'
     )
+    const [countryVat] = await db
+      .select()
+      .from(vatSettings)
+      .where(and(eq(vatSettings.companyId, companyId), eq(vatSettings.countryCode, shippingCountryCode)))
+      .limit(1)
 
-    const condition = resolvedConditions[refundItem.sku.toLowerCase()] || 'new'
-    const isNew = condition.toLowerCase() === 'new' || condition.toLowerCase() === 'neu'
-    const willRestock = refundItem.restock !== undefined ? refundItem.restock : isNew
-
-    if (!matchedOrderItem) {
-      console.warn(`[RefundService] SKU ${refundItem.sku} not found in order ${order.marketplaceOrderId}. Skipping.`)
-      refundedItemsSummary.push({
-        sku: refundItem.sku,
-        quantity: refundItem.quantity,
-        restock: willRestock,
-        amountEur: 0,
-      })
-      continue
+    let defaultVatRate = 0.19
+    const isThirdCountry = countryVat?.vatType === 'third_country'
+    if (countryVat) {
+      if (countryVat.vatType === 'below_threshold') {
+        defaultVatRate = 0.19
+      } else if (countryVat.vatType === 'third_country') {
+        defaultVatRate = 0.0
+      } else {
+        const parsed = parseFloat(countryVat.vatRate)
+        if (Number.isFinite(parsed)) defaultVatRate = parsed
+      }
     }
 
-    const qty = refundItem.quantity
-    const netUnitPrice = parseFloat(matchedOrderItem.unitPrice)
-    const taxRate = parseFloat(matchedOrderItem.taxRate)
+    const taxContext = {
+      defaultVatRate,
+      isThirdCountry,
+    }
 
-    const lineNet = netUnitPrice * qty
-    const lineTax = lineNet * taxRate
-    const lineGross = lineNet + lineTax
+    const shopifyRefund = shopifyRefundResult?.shopifyRefund
+    if (shopifyRefund) {
+      shopifyRefundId = shopifyRefund.id ? String(shopifyRefund.id) : undefined
+      const built = buildCreditNoteFromShopifyRefund({
+        shopifyRefund,
+        shopifyOrder: rawShopifyOrder,
+        orderItems: order.items,
+        taxContext,
+      })
 
-    subtotalAmount += lineNet
-    taxAmount += lineTax
-    totalAmount += lineGross
+      creditNoteItems = built.items.map((item) => ({
+        sku: item.sku,
+        title: item.title,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        taxRate: item.taxRate,
+        description: item.description,
+      }))
+      subtotalAmount = built.totals.subtotalAmount
+      taxAmount = built.totals.taxAmount
+      totalAmount = built.totals.totalAmount
+      averageTaxRate = built.totals.averageTaxRate
+      shopifyTargetGrossTotal = built.shopifyRefundTotal
 
-    refundedItemsSummary.push({
-      sku: matchedOrderItem.sku || refundItem.sku,
-      quantity: qty,
-      restock: willRestock,
-      amountEur: Number((lineGross / conversionRate).toFixed(2)),
-    })
+      const restockLookup = new Map<string, boolean>()
+      for (const ri of itemsToRefund) {
+        const cond = resolvedConditions[ri.sku.toLowerCase()] || 'new'
+        const isNew = cond.toLowerCase() === 'new' || cond.toLowerCase() === 'neu'
+        restockLookup.set(ri.sku.toLowerCase(), ri.restock !== undefined ? ri.restock : isNew)
+      }
 
-    creditNoteItems.push({
-      sku: matchedOrderItem.sku || 'UNKNOWN',
-      title: matchedOrderItem.title,
-      quantity: qty,
-      unitPrice: netUnitPrice,
-      taxRate: taxRate,
-      description: matchedOrderItem.title
-    })
+      for (const item of built.items) {
+        if (isAuxiliaryOrderItemSku(item.sku) || item.sku.toUpperCase() === 'ADJUSTMENT') continue
+        const willRestock = restockLookup.get(item.sku.toLowerCase()) ?? false
+        refundedItemsSummary.push({
+          sku: item.sku,
+          quantity: item.quantity,
+          restock: willRestock,
+          amountEur: Number((item.grossTotal / conversionRate).toFixed(2)),
+        })
+      }
+    } else {
+      const builtFallback = buildDiscountedShopifyFallbackCreditNote({
+        itemsToRefund,
+        shopifyOrder: rawShopifyOrder,
+        orderItems: order.items,
+        taxContext,
+      })
+
+      creditNoteItems = builtFallback.items.map((item) => ({
+        sku: item.sku,
+        title: item.title,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        taxRate: item.taxRate,
+        description: item.description,
+      }))
+      subtotalAmount = builtFallback.totals.subtotalAmount
+      taxAmount = builtFallback.totals.taxAmount
+      totalAmount = builtFallback.totals.totalAmount
+      averageTaxRate = builtFallback.totals.averageTaxRate
+      shopifyTargetGrossTotal = builtFallback.totals.totalAmount
+
+      for (const item of builtFallback.items) {
+        if (isAuxiliaryOrderItemSku(item.sku)) continue
+        const condition = resolvedConditions[item.sku.toLowerCase()] || 'new'
+        const isNew = condition.toLowerCase() === 'new' || condition.toLowerCase() === 'neu'
+        const origReq = itemsToRefund.find((r) => r.sku.toLowerCase() === item.sku.toLowerCase())
+        const willRestock = origReq?.restock !== undefined ? origReq.restock : isNew
+        refundedItemsSummary.push({
+          sku: item.sku,
+          quantity: item.quantity,
+          restock: willRestock,
+          amountEur: Number((item.grossTotal / conversionRate).toFixed(2)),
+        })
+      }
+    }
+  } else {
+    for (const refundItem of itemsToRefund) {
+      if (refundItem.quantity <= 0) continue
+
+      const matchedOrderItem = order.items.find(
+        item => item.sku?.toLowerCase() === refundItem.sku.toLowerCase()
+      )
+
+      const condition = resolvedConditions[refundItem.sku.toLowerCase()] || 'new'
+      const isNew = condition.toLowerCase() === 'new' || condition.toLowerCase() === 'neu'
+      const willRestock = refundItem.restock !== undefined ? refundItem.restock : isNew
+
+      if (!matchedOrderItem) {
+        console.warn(`[RefundService] SKU ${refundItem.sku} not found in order ${order.marketplaceOrderId}. Skipping.`)
+        refundedItemsSummary.push({
+          sku: refundItem.sku,
+          quantity: refundItem.quantity,
+          restock: willRestock,
+          amountEur: 0,
+        })
+        continue
+      }
+
+      const qty = refundItem.quantity
+      const netUnitPrice = parseFloat(matchedOrderItem.unitPrice)
+      const taxRate = parseFloat(matchedOrderItem.taxRate)
+      const lineGross = netUnitPrice * (1 + taxRate) * qty
+
+      refundedItemsSummary.push({
+        sku: matchedOrderItem.sku || refundItem.sku,
+        quantity: qty,
+        restock: willRestock,
+        amountEur: Number((lineGross / conversionRate).toFixed(2)),
+      })
+
+      creditNoteItems.push({
+        sku: matchedOrderItem.sku || 'UNKNOWN',
+        title: matchedOrderItem.title,
+        quantity: qty,
+        unitPrice: netUnitPrice,
+        taxRate: taxRate,
+        description: matchedOrderItem.title
+      })
+    }
+
+    const anchored = calculateGrossAnchoredTotals(creditNoteItems)
+    subtotalAmount = anchored.subtotalAmount
+    taxAmount = anchored.taxAmount
+    totalAmount = anchored.totalAmount
+    averageTaxRate = anchored.averageTaxRate
   }
 
   const subtotalAmountEur = Number((subtotalAmount / conversionRate).toFixed(2))
@@ -415,12 +600,13 @@ export async function executeRefund({
     const logoBase64 = await fetchImageAsBase64(company.logoUrl || undefined)
 
     console.log(`[RefundService] Rendering Credit Note PDF for document ${creditNoteNumber}...`)
+    const displayOrderNumber = getOrderDisplayNumber(order) || order.marketplaceOrderId
     pdfBuffer = await renderToBuffer(
       React.createElement(InvoiceDocument, {
         invoiceNumber: creditNoteNumber,
         date: new Date(),
         dueDate: new Date(),
-        orderNumber: order.marketplaceOrderId,
+        orderNumber: displayOrderNumber,
         orderDate: order.marketplacePurchaseDate || undefined,
         customerNumber: order.customerNumber || '–',
         company: {
@@ -447,6 +633,9 @@ export async function executeRefund({
         },
         recipient: {
           name: originalInvoice.recipientName,
+          company: originalInvoice.recipientCompany || '',
+          addressAddition: originalInvoice.recipientAddressAddition || '',
+          phone: originalInvoice.recipientPhone || '',
           street: originalInvoice.recipientStreet || '',
           zip: originalInvoice.recipientZip || '',
           city: originalInvoice.recipientCity || '',
@@ -465,6 +654,7 @@ export async function executeRefund({
         documentType: 'invoice',
         cancelsInvoiceNumber: originalInvoice.invoiceNumber,
         cancelsInvoiceDate: originalInvoice.createdAt || undefined,
+        targetGrossTotal: shopifyTargetGrossTotal ?? totalAmount,
       }) as any
     )
 
@@ -505,6 +695,9 @@ export async function executeRefund({
           status: 'issued',
           documentType: 'invoice',
           recipientName: originalInvoice.recipientName,
+          recipientCompany: originalInvoice.recipientCompany,
+          recipientAddressAddition: originalInvoice.recipientAddressAddition,
+          recipientPhone: originalInvoice.recipientPhone,
           recipientStreet: originalInvoice.recipientStreet,
           recipientZip: originalInvoice.recipientZip,
           recipientCity: originalInvoice.recipientCity,
@@ -514,7 +707,7 @@ export async function executeRefund({
           subtotalAmount: subtotalAmount.toFixed(2),
           taxAmount: taxAmount.toFixed(2),
           totalAmount: totalAmount.toFixed(2),
-          taxRate: (taxAmount / subtotalAmount || 0).toFixed(4),
+          taxRate: averageTaxRate.toFixed(4),
           isCreditNote: true,
           cancelsInvoiceId: originalInvoice.id,
           dueAt: new Date(),
@@ -534,8 +727,8 @@ export async function executeRefund({
           sku: item.sku,
           description: item.description,
           quantity: item.quantity.toString(),
-          unitPrice: item.unitPrice.toFixed(2),
-          taxRate: item.taxRate.toString(),
+          unitPrice: item.unitPrice.toFixed(4),
+          taxRate: item.taxRate.toFixed(4),
           lineTotal: (item.unitPrice * item.quantity).toFixed(2),
         }))
       )
@@ -548,6 +741,8 @@ export async function executeRefund({
           metadata: {
             ...existingMetadata,
             creditNoteId: newCreditNoteInvoice.id,
+            ...(shopifyRefundId ? { shopifyRefundId } : {}),
+            ...(shopifyTargetGrossTotal !== undefined ? { shopifyRefundTotal: shopifyTargetGrossTotal } : {}),
             refunded_at: new Date().toISOString(),
             refundedItems: itemsToRefund,
             refundedAmountEur,
@@ -636,6 +831,8 @@ export async function executeRefund({
 
     for (const refundItem of itemsToRefund) {
       if (refundItem.quantity <= 0) continue
+      const upperSku = (refundItem.sku || '').trim().toUpperCase()
+      if (isAuxiliaryOrderItemSku(refundItem.sku) || upperSku === 'ADJUSTMENT') continue
       
       const condition = resolvedConditions[refundItem.sku.toLowerCase()] || 'new'
       const isNew = condition.toLowerCase() === 'new' || condition.toLowerCase() === 'neu'
