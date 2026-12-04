@@ -2237,4 +2237,57 @@ export class MiraklAdapter implements MarketplaceAdapter {
       throw error
     }
   }
+
+  /**
+   * Look up live Mirakl order states for a list of order IDs so external
+   * shipments (marked SHIPPED directly in Limango/Mirakl) still trigger invoicing.
+   */
+  async fetchOrderStates(orderIds: string[]): Promise<Map<string, string>> {
+    const states = new Map<string, string>()
+    if (!orderIds || orderIds.length === 0) return states
+
+    const token = await this.getAccessToken()
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+    } else {
+      const apiKey =
+        this.config.clientSecret === '' || !this.config.clientSecret
+          ? this.config.clientId
+          : this.config.apiKey
+      if (apiKey) {
+        headers['Authorization'] = apiKey
+        headers['X-Mirakl-Api-Key'] = apiKey
+      }
+    }
+
+    const baseUrl = this.config.baseUrl.replace(/\/$/, '')
+    const ordersPath = baseUrl.includes('miraklconnect.com')
+      ? baseUrl.endsWith('/v1')
+        ? `${baseUrl}/orders`
+        : `${baseUrl}/api/v1/orders`
+      : baseUrl.endsWith('/api')
+        ? `${baseUrl}/orders`
+        : `${baseUrl}/api/orders`
+
+    for (let i = 0; i < orderIds.length; i += 50) {
+      const chunk = orderIds.slice(i, i + 50)
+      let url = `${ordersPath}?order_ids=${encodeURIComponent(chunk.join(','))}&max=100`
+      if (this.config.shopId) url += `&shop_id=${this.config.shopId}`
+
+      const response = await fetch(url, { method: 'GET', headers })
+      if (!response.ok) {
+        console.warn(`[MiraklAdapter:${this.marketplace}] fetchOrderStates failed (${response.status})`)
+        continue
+      }
+      const data = await response.json()
+      for (const raw of data.orders || []) {
+        if (raw.order_id && raw.order_state) {
+          states.set(raw.order_id, raw.order_state)
+        }
+      }
+    }
+
+    return states
+  }
 }

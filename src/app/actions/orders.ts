@@ -567,6 +567,26 @@ export async function markOrderAsShippedManuallyAction(
       }
     } catch (invError) {
       console.error(`[Manual-Shipment-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
+      try {
+        const { marketplaceSyncQueue } = await import('@/workers/marketplace-sync')
+        await marketplaceSyncQueue.add(
+          `sync-${order.marketplace}-invoices-${order.id}`,
+          {
+            companyId: auth.activeCompanyId,
+            marketplace: order.marketplace as any,
+            triggeredByUserId: auth.userId,
+            isInvoiceSync: true,
+            orderId: order.id,
+          },
+          {
+            delay: 60000,
+            removeOnComplete: true,
+            removeOnFail: true,
+          }
+        )
+      } catch (queueErr) {
+        console.error(`[Manual-Shipment-Action] Failed to enqueue recovery job:`, queueErr)
+      }
     }
 
     // 4. Confirm shipment on marketplace if selected

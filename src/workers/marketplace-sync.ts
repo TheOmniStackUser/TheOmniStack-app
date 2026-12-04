@@ -693,11 +693,62 @@ export async function syncShippedOrdersInvoices(
         continue
       }
 
-      // Find shipped orders for this company & marketplace that don't have an invoice yet
       const autoInvoiceEnabledAt = (integration.metadata as any)?.autoInvoiceEnabledAt
       const thresholdDate = autoInvoiceEnabledAt
         ? new Date(autoInvoiceEnabledAt)
         : new Date('2026-05-01T00:00:00Z') // Default threshold to May 1st to prevent invoicing very old orders
+      const windowStartDate = new Date(Math.max(thresholdDate.getTime(), Date.now() - 14 * 24 * 60 * 60 * 1000))
+      const orderMarketplaceName =
+        integration.type === 'mirakl_custom'
+          ? ((integration.metadata as any)?.customName || 'mirakl_custom').toLowerCase()
+          : integration.type
+
+      // For Mirakl integrations (e.g. Limango), reconcile recent uninvoiced pending/processing orders
+      // whose state became SHIPPED/RECEIVED externally so they are picked up for auto-invoicing.
+      if (integration.type.startsWith('mirakl_') || integration.type === 'mirakl_custom') {
+        try {
+          const pendingMiraklOrders = await db
+            .select({ id: orders.id, marketplaceOrderId: orders.marketplaceOrderId })
+            .from(orders)
+            .where(
+              and(
+                eq(orders.companyId, companyId),
+                eq(orders.marketplace, orderMarketplaceName),
+                inArray(orders.status, ['pending', 'processing']),
+                isNull(orders.invoiceId),
+                eq(orders.isArchived, false),
+                gte(orders.createdAt, windowStartDate),
+                specificOrderId ? eq(orders.id, specificOrderId) : undefined
+              )
+            )
+            .limit(100)
+
+          if (pendingMiraklOrders.length > 0) {
+            const miraklAdapter = getAdapterForIntegration(integration)
+            if (miraklAdapter && 'fetchOrderStates' in miraklAdapter && typeof (miraklAdapter as any).fetchOrderStates === 'function') {
+              const states = await (miraklAdapter as any).fetchOrderStates(
+                pendingMiraklOrders.map(o => o.marketplaceOrderId).filter(Boolean)
+              )
+              const nowShippedIds = pendingMiraklOrders
+                .filter(o => {
+                  const st = states.get(o.marketplaceOrderId)
+                  return st === 'SHIPPED' || st === 'RECEIVED'
+                })
+                .map(o => o.id)
+
+              if (nowShippedIds.length > 0) {
+                await db
+                  .update(orders)
+                  .set({ status: 'shipped', updatedAt: new Date() })
+                  .where(inArray(orders.id, nowShippedIds))
+                console.log(`[Worker] Reconciled ${nowShippedIds.length} externally shipped ${orderMarketplaceName} order(s) to shipped.`)
+              }
+            }
+          }
+        } catch (miraklStateErr) {
+          console.warn(`[Worker] Non-fatal Mirakl state reconciliation error for ${orderMarketplaceName}:`, miraklStateErr)
+        }
+      }
 
       console.log(`[Worker Debug] Querying candidateOrders for company=${companyId}, marketplace=${integration.type}`)
       console.log(`[Worker Debug] thresholdDate=${thresholdDate.toISOString()}, autoInvoice=${autoInvoice}`)
@@ -705,13 +756,11 @@ export async function syncShippedOrdersInvoices(
       const candidateOrders = await db.query.orders.findMany({
         where: and(
           eq(orders.companyId, companyId),
-          integration.type === 'mirakl_custom'
-            ? eq(orders.marketplace, ((integration.metadata as any)?.customName || 'mirakl_custom').toLowerCase())
-            : eq(orders.marketplace, integration.type),
+          eq(orders.marketplace, orderMarketplaceName),
           eq(orders.status, 'shipped'),
           isNull(orders.invoiceId),
           eq(orders.isArchived, false),
-          gte(orders.createdAt, new Date(Math.max(thresholdDate.getTime(), Date.now() - 14 * 24 * 60 * 60 * 1000))),
+          gte(orders.createdAt, windowStartDate),
           specificOrderId ? eq(orders.id, specificOrderId) : undefined
         ),
         with: {
@@ -1892,7 +1941,9 @@ export async function persistOrders(
           order.fulfillmentType === 'FBA' ||
           raw?.rawOrder?.OrderStatus === 'Shipped' ||
           raw?.fulfillment_status === 'fulfilled' ||
-          raw?.closed_at != null
+          raw?.closed_at != null ||
+          raw?.order_state === 'SHIPPED' ||
+          raw?.order_state === 'RECEIVED'
 
         if (isCancelled) {
           await db.update(orders)
@@ -2223,7 +2274,9 @@ export async function persistOrders(
               order.fulfillmentType === 'FBA' ||
               raw?.rawOrder?.OrderStatus === 'Shipped' ||
               raw?.fulfillment_status === 'fulfilled' ||
-              raw?.closed_at != null
+              raw?.closed_at != null ||
+              raw?.order_state === 'SHIPPED' ||
+              raw?.order_state === 'RECEIVED'
             ) {
               return 'shipped'
             }

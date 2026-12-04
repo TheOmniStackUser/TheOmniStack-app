@@ -16,6 +16,117 @@ import { AboutYouAdapter } from '@/adapters/marketplace/aboutyou'
 import { normalizePostalCode, splitStreet } from '@/lib/postal-codes'
 import { isAmazonSwitzerlandOrder } from '@/lib/orders'
 
+/**
+ * Matches the active marketplace integration row for a persisted order
+ * (handling mirakl_custom such as Limango and mirakl_decathlon variants).
+ */
+function findIntegrationForOrder<T extends { type: string; metadata?: any }>(
+  activeIntegrations: T[],
+  marketplace: string
+): T | undefined {
+  return activeIntegrations.find(
+    (i) =>
+      i.type === marketplace ||
+      (i.type === 'mirakl_decathlon' && marketplace === 'Decathlon DE') ||
+      (i.type === 'mirakl_custom' &&
+        ((i.metadata as any)?.customName || '').toLowerCase() === marketplace.toLowerCase())
+  )
+}
+
+/**
+ * Creates, uploads, and emails an order's invoice immediately after shipping,
+ * or schedules a quick recovery job if inline creation fails transiently.
+ */
+async function handlePostShipmentAutoInvoice(params: {
+  carrierLabel: 'Hermes-Action' | 'DHL-Action' | 'DPD-Action'
+  order: any
+  companyId: string
+  userId: string
+  activeIntegrations: any[]
+  isReplacementLabel: boolean
+}) {
+  const { carrierLabel, order, companyId, userId, activeIntegrations, isReplacementLabel } = params
+  if (isReplacementLabel && order.invoiceId) return
+
+  const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
+  if (!integration) return
+
+  const autoInvoiceEnabledAt = (integration.metadata as any)?.autoInvoiceEnabledAt
+  const thresholdDate = autoInvoiceEnabledAt
+    ? new Date(autoInvoiceEnabledAt)
+    : new Date('2026-05-26T12:00:00Z')
+  const isOrderNew = order.createdAt >= thresholdDate
+
+  try {
+    if (integration.autoInvoice && isOrderNew && !order.invoiceId && !isAmazonSwitzerlandOrder(order)) {
+      console.log(`[${carrierLabel}] Auto-generating invoice for order ${order.marketplaceOrderId} during label printing...`)
+      const { createInvoiceForOrder } = await import('@/lib/invoice-service')
+      const invResult = await createInvoiceForOrder(order.id, companyId)
+
+      if (invResult && 'pdfBuffer' in invResult && integration.uploadInvoice) {
+        const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
+        const adapter = getAdapterForIntegration(integration)
+        if (adapter?.uploadInvoice) {
+          console.log(`[${carrierLabel}] Auto-uploading invoice for order ${order.marketplaceOrderId}...`)
+          await adapter.uploadInvoice(
+            order.marketplaceOrderId,
+            invResult.pdfBuffer,
+            `${invResult.invoiceNumber}.pdf`
+          )
+        }
+      }
+
+      if ((integration.metadata as any)?.autoEmailInvoice) {
+        const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+        await autoSendInvoiceEmailForOrder({
+          orderId: order.id,
+          companyId,
+          invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+          pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
+          invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
+          integration,
+          userId,
+        })
+      }
+    } else if (order.invoiceId && (integration.metadata as any)?.autoEmailInvoice) {
+      const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+      await autoSendInvoiceEmailForOrder({
+        orderId: order.id,
+        companyId,
+        invoiceId: order.invoiceId,
+        integration,
+        userId,
+      })
+    }
+  } catch (invError) {
+    console.error(`[${carrierLabel}] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
+    if (integration.autoInvoice && isOrderNew && !order.invoiceId && !isAmazonSwitzerlandOrder(order)) {
+      try {
+        const { marketplaceSyncQueue } = await import('@/workers/marketplace-sync')
+        await marketplaceSyncQueue.add(
+          `sync-${integration.type}-invoices-${order.id}`,
+          {
+            companyId,
+            marketplace: integration.type as any,
+            integrationId: integration.id,
+            triggeredByUserId: userId,
+            isInvoiceSync: true,
+            orderId: order.id,
+          },
+          {
+            delay: 60000,
+            removeOnComplete: true,
+            removeOnFail: true,
+          }
+        )
+        console.log(`[${carrierLabel}] Scheduled 60s invoice recovery job for ${order.marketplaceOrderId}`)
+      } catch (queueErr) {
+        console.error(`[${carrierLabel}] Failed to enqueue invoice recovery job:`, queueErr)
+      }
+    }
+  }
+}
+
 export async function generateHermesLabelsAction(orderIds?: string[], parcelClassMap?: string | Record<string, string>) {
   const auth = await requireAuth()
 
@@ -131,68 +242,14 @@ export async function generateHermesLabelsAction(orderIds?: string[], parcelClas
 
         const isReplacementLabel = order.status === 'shipped'
 
-        if (!isReplacementLabel) {
-          // Auto-generate invoice if enabled for this marketplace (e.g. Decathlon, Shopify, Amazon)
-          try {
-            const integration = activeIntegrations.find(i => 
-              i.type === order.marketplace ||
-              (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-              (i.type === 'mirakl_custom' && 
-               ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-            )
-
-            const autoInvoiceEnabledAt = (integration?.metadata as any)?.autoInvoiceEnabledAt
-            const thresholdDate = autoInvoiceEnabledAt
-              ? new Date(autoInvoiceEnabledAt)
-              : new Date('2026-05-26T12:00:00Z') // Default threshold to today to prevent invoicing older orders
-            const isOrderNew = order.createdAt >= thresholdDate
-
-            if (integration?.autoInvoice && isOrderNew && !isAmazonSwitzerlandOrder(order)) {
-              console.log(`[Hermes-Action] Auto-generating invoice for order ${order.marketplaceOrderId} during label printing...`)
-              const { createInvoiceForOrder } = await import('@/lib/invoice-service')
-              const invResult = await createInvoiceForOrder(order.id, auth.activeCompanyId)
-              
-              // Upload if enabled
-              if (invResult && 'pdfBuffer' in invResult && integration.uploadInvoice) {
-                const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
-                const adapter = getAdapterForIntegration(integration)
-                if (adapter?.uploadInvoice) {
-                  console.log(`[Hermes-Action] Auto-uploading invoice for order ${order.marketplaceOrderId}...`)
-                  await adapter.uploadInvoice(
-                    order.marketplaceOrderId,
-                    invResult.pdfBuffer,
-                    `${invResult.invoiceNumber}.pdf`
-                  )
-                }
-              }
-
-              // Auto-email invoice to customer if enabled (Standard: off)
-              if (integration && (integration.metadata as any)?.autoEmailInvoice) {
-                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
-                await autoSendInvoiceEmailForOrder({
-                  orderId: order.id,
-                  companyId: auth.activeCompanyId,
-                  invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
-                  pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
-                  invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
-                  integration,
-                  userId: auth.userId,
-                })
-              }
-            } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
-              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
-              await autoSendInvoiceEmailForOrder({
-                orderId: order.id,
-                companyId: auth.activeCompanyId,
-                invoiceId: order.invoiceId,
-                integration,
-                userId: auth.userId,
-              })
-            }
-          } catch (invError) {
-            console.error(`[Hermes-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
-          }
-        }
+        await handlePostShipmentAutoInvoice({
+          carrierLabel: 'Hermes-Action',
+          order,
+          companyId: auth.activeCompanyId,
+          userId: auth.userId,
+          activeIntegrations,
+          isReplacementLabel,
+        })
 
         const orderLabels: string[] = []
         if (labelUrl) orderLabels.push(labelUrl)
@@ -233,7 +290,7 @@ export async function generateHermesLabelsAction(orderIds?: string[], parcelClas
                 .where(eq(orders.id, order.id))
 
               // Auto-download invoice after shipping confirmation if enabled
-              const integration = activeIntegrations.find(i => i.type === order.marketplace)
+              const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
               const downloadInvoice = integration ? !!(integration.metadata as any)?.downloadInvoice : false
               if (downloadInvoice) {
                 console.log(`[Hermes-Action] Scheduled invoice download for order ${order.marketplaceOrderId}`)
@@ -986,67 +1043,15 @@ export async function generateDhlLabelsAction(
 
         const isReplacementLabel = order.status === 'shipped'
 
-        if (!isReplacementLabel) {
-          // Auto-generate invoice if enabled for this marketplace (e.g. Decathlon, Shopify, Amazon)
-          try {
-            const integration = activeIntegrations.find(i => 
-              i.type === order.marketplace ||
-              (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-              (i.type === 'mirakl_custom' && 
-               ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-            )
-
-            const autoInvoiceEnabledAt = (integration?.metadata as any)?.autoInvoiceEnabledAt
-            const thresholdDate = autoInvoiceEnabledAt
-              ? new Date(autoInvoiceEnabledAt)
-              : new Date('2026-05-26T12:00:00Z') // Default threshold to today to prevent invoicing older orders
-            const isOrderNew = order.createdAt >= thresholdDate
-
-            if (integration?.autoInvoice && isOrderNew && !isAmazonSwitzerlandOrder(order)) {
-              console.log(`[DHL-Action] Auto-generating invoice for order ${order.marketplaceOrderId} during label printing...`)
-              const { createInvoiceForOrder } = await import('@/lib/invoice-service')
-              const invResult = await createInvoiceForOrder(order.id, auth.activeCompanyId)
-              
-              // Upload if enabled
-              if (invResult && 'pdfBuffer' in invResult && integration.uploadInvoice) {
-                const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
-                const adapter = getAdapterForIntegration(integration)
-                if (adapter?.uploadInvoice) {
-                  console.log(`[DHL-Action] Auto-uploading invoice for order ${order.marketplaceOrderId}...`)
-                  await adapter.uploadInvoice(
-                    order.marketplaceOrderId,
-                    invResult.pdfBuffer,
-                    `${invResult.invoiceNumber}.pdf`
-                  )
-                }
-              }
-
-              // Auto-email invoice to customer if enabled (Standard: off)
-              if (integration && (integration.metadata as any)?.autoEmailInvoice) {
-                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
-                await autoSendInvoiceEmailForOrder({
-                  orderId: order.id,
-                  companyId: auth.activeCompanyId,
-                  invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
-                  pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
-                  invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
-                  integration,
-                  userId: auth.userId,
-                })
-              }
-            } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
-              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
-              await autoSendInvoiceEmailForOrder({
-                orderId: order.id,
-                companyId: auth.activeCompanyId,
-                invoiceId: order.invoiceId,
-                integration,
-                userId: auth.userId,
-              })
-            }
-          } catch (invError) {
-            console.error(`[DHL-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
-          }
+        if (!isReplacementLabel || !order.invoiceId) {
+          await handlePostShipmentAutoInvoice({
+            carrierLabel: 'DHL-Action',
+            order,
+            companyId: auth.activeCompanyId,
+            userId: auth.userId,
+            activeIntegrations,
+            isReplacementLabel,
+          })
         }
 
         let confirmError: string | undefined = undefined
@@ -1084,7 +1089,7 @@ export async function generateDhlLabelsAction(
                 .where(eq(orders.id, order.id))
 
               // Auto-download invoice after shipping confirmation if enabled
-              const integration = activeIntegrations.find(i => i.type === order.marketplace)
+              const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
               const downloadInvoice = integration ? !!(integration.metadata as any)?.downloadInvoice : false
               if (downloadInvoice) {
                 console.log(`[DHL-Action] Scheduled invoice download for order ${order.marketplaceOrderId}`)
@@ -1702,67 +1707,14 @@ export async function generateDpdLabelsAction(
 
         const isReplacementLabel = order.status === 'shipped'
 
-        // Auto-generate invoice if enabled for this marketplace (e.g. Decathlon, Shopify, Amazon)
-        if (!isReplacementLabel) {
-          try {
-            const integration = activeIntegrations.find(i =>
-              i.type === order.marketplace ||
-              (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-              (i.type === 'mirakl_custom' &&
-                ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-            )
-
-            const autoInvoiceEnabledAt = (integration?.metadata as any)?.autoInvoiceEnabledAt
-            const thresholdDate = autoInvoiceEnabledAt
-              ? new Date(autoInvoiceEnabledAt)
-              : new Date('2026-05-26T12:00:00Z') // Default threshold to today to prevent invoicing older orders
-            const isOrderNew = order.createdAt >= thresholdDate
-
-            if (integration?.autoInvoice && isOrderNew && !isAmazonSwitzerlandOrder(order)) {
-              console.log(`[DPD-Action] Auto-generating invoice for order ${order.marketplaceOrderId} during label printing...`)
-              const { createInvoiceForOrder } = await import('@/lib/invoice-service')
-              const invResult = await createInvoiceForOrder(order.id, auth.activeCompanyId)
-
-              // Upload if enabled
-              if (invResult && 'pdfBuffer' in invResult && integration.uploadInvoice) {
-                const adapter = getAdapterForIntegration(integration)
-                if (adapter?.uploadInvoice) {
-                  console.log(`[DPD-Action] Auto-uploading invoice for order ${order.marketplaceOrderId}...`)
-                  await adapter.uploadInvoice(
-                    order.marketplaceOrderId,
-                    invResult.pdfBuffer,
-                    `${invResult.invoiceNumber}.pdf`
-                  )
-                }
-              }
-
-              // Auto-email invoice to customer if enabled (Standard: off)
-              if (integration && (integration.metadata as any)?.autoEmailInvoice) {
-                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
-                await autoSendInvoiceEmailForOrder({
-                  orderId: order.id,
-                  companyId: auth.activeCompanyId,
-                  invoiceId: invResult && 'invoiceId' in invResult ? invResult.invoiceId : undefined,
-                  pdfBuffer: invResult && 'pdfBuffer' in invResult ? invResult.pdfBuffer : undefined,
-                  invoiceNumber: invResult && 'invoiceNumber' in invResult ? invResult.invoiceNumber : undefined,
-                  integration,
-                  userId: auth.userId,
-                })
-              }
-            } else if (order.invoiceId && integration && (integration.metadata as any)?.autoEmailInvoice) {
-              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
-              await autoSendInvoiceEmailForOrder({
-                orderId: order.id,
-                companyId: auth.activeCompanyId,
-                invoiceId: order.invoiceId,
-                integration,
-                userId: auth.userId,
-              })
-            }
-          } catch (invError) {
-            console.error(`[DPD-Action] Failed to auto-generate/upload invoice for order ${order.marketplaceOrderId}:`, invError)
-          }
-        }
+        await handlePostShipmentAutoInvoice({
+          carrierLabel: 'DPD-Action',
+          order,
+          companyId: auth.activeCompanyId,
+          userId: auth.userId,
+          activeIntegrations,
+          isReplacementLabel,
+        })
 
         let confirmError: string | undefined = undefined
 
