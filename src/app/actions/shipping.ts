@@ -1036,6 +1036,7 @@ export async function generateDhlLabelsAction(
             labelUrl, 
             returnTrackingNumber,
             returnLabelUrl,
+            carrier: 'dhl',
             marketplaceConfirmationStatus: order.marketplace === 'manual' ? 'not_applicable' : 'pending',
             updatedAt: new Date() 
           })
@@ -1530,15 +1531,8 @@ export async function generateSingleDhlReturnLabelAction(orderId: string) {
             const ottoReturnAddressCarrierId = isOtto ? (integration.metadata as any)?.returnAddressCarrierId : undefined
             const targetMarketplaceOrderId = (order.rawPayload as any)?.originalMarketplaceOrderId || order.marketplaceOrderId
 
-            let carrier = 'DHL'
-            if (order.trackingNumber) {
-              const tn = order.trackingNumber.trim()
-              if (tn.startsWith('0034') || tn.startsWith('05') || tn.length === 14) {
-                carrier = 'DHL'
-              } else if (tn.length >= 16) {
-                carrier = 'HERMES'
-              }
-            }
+            const { resolveOrderCarrier } = await import('@/lib/marketplace-confirmation')
+            const carrier = resolveOrderCarrier(order, 'DHL')
 
             await adapter.confirmShipment(
               targetMarketplaceOrderId,
@@ -1700,6 +1694,7 @@ export async function generateDpdLabelsAction(
             status: 'shipped',
             trackingNumber,
             labelUrl,
+            carrier: 'dpd',
             marketplaceConfirmationStatus: order.marketplace === 'manual' ? 'not_applicable' : 'pending',
             updatedAt: new Date(),
           })

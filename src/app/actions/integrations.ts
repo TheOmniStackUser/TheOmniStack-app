@@ -63,9 +63,14 @@ export async function saveOttoIntegrationAction(
     connectionType,
   }
 
-  // Check if integration already exists
+  // Check if integration already exists (select existing credentials & metadata so we never wipe them)
   const [existing] = await db
-    .select({ id: marketplaceIntegrations.id })
+    .select({
+      id: marketplaceIntegrations.id,
+      clientId: marketplaceIntegrations.clientId,
+      clientSecret: marketplaceIntegrations.clientSecret,
+      metadata: marketplaceIntegrations.metadata,
+    })
     .from(marketplaceIntegrations)
     .where(
       and(
@@ -76,16 +81,21 @@ export async function saveOttoIntegrationAction(
     .limit(1)
 
   if (existing) {
-    const existingMetadata = (existing as any).metadata || {}
+    const existingMetadata = (existing.metadata as Record<string, any>) || {}
+    const nextMetadata = {
+      ...existingMetadata,
+      ...metadata,
+      returnAddressCarrierId: returnAddressCarrierId || undefined,
+    }
     await db
       .update(marketplaceIntegrations)
-      .set({ 
-        clientId, 
-        clientSecret, 
-        environment, 
-        metadata: { ...existingMetadata, ...metadata }, 
+      .set({
+        clientId: clientId || existing.clientId,
+        clientSecret: clientSecret || existing.clientSecret,
+        environment,
+        metadata: nextMetadata,
         isActive: true,
-        updatedAt: new Date() 
+        updatedAt: new Date(),
       })
       .where(eq(marketplaceIntegrations.id, existing.id))
   } else {

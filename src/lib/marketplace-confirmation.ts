@@ -3,6 +3,46 @@ import { orders } from '@/db/schema/orders'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { eq, and } from 'drizzle-orm'
 
+/**
+ * Resolves the uppercase marketplace carrier code (HERMES, DHL, DPD, etc.)
+ * from persisted order metadata, falling back to tracking number patterns only
+ * for legacy orders where `order.carrier` was not stored.
+ */
+export function resolveOrderCarrier(
+  order: {
+    carrier?: string | null
+    trackingNumber?: string | null
+    returnTrackingNumber?: string | null
+  },
+  fallback: string = 'DHL'
+): string {
+  const stored = order.carrier?.trim()
+  if (stored) {
+    return stored.toUpperCase()
+  }
+
+  const tn = order.trackingNumber?.trim() || ''
+  const retTn = order.returnTrackingNumber?.trim() || ''
+
+  // Hermes return labels always start with H followed by digits (e.g. H1400000068703221034)
+  if (/^H\d{10,}$/i.test(retTn) || /^H\d{10,}$/i.test(tn)) {
+    return 'HERMES'
+  }
+  // Standard Hermes DE 14-digit outbound parcel IDs start with 05
+  if (/^05\d{12}$/.test(tn)) {
+    return 'HERMES'
+  }
+  // DHL Paket (20-digit 0034..., JJD..., or 13-char UPU code like LF206651504DE)
+  if (tn.startsWith('0034') || /^JJD/i.test(tn) || /^[A-Z]{2}\d{9}[A-Z]{2}$/i.test(tn)) {
+    return 'DHL'
+  }
+  if (tn.length >= 16) {
+    return 'HERMES'
+  }
+
+  return fallback.toUpperCase()
+}
+
 export async function confirmMarketplaceShipment(
   orderId: string,
   companyId: string,

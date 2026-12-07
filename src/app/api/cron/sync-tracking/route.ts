@@ -103,7 +103,9 @@ export async function GET(request: Request) {
         .select({
           id: orders.id,
           companyId: orders.companyId,
+          carrier: orders.carrier,
           trackingNumber: orders.trackingNumber,
+          returnTrackingNumber: orders.returnTrackingNumber,
         })
         .from(orders)
         .where(
@@ -117,9 +119,10 @@ export async function GET(request: Request) {
         .limit(50)
 
       if (pendingConfirmationOrders.length > 0) {
-        const { confirmMarketplaceShipment } = await import('@/lib/marketplace-confirmation')
+        const { confirmMarketplaceShipment, resolveOrderCarrier } = await import('@/lib/marketplace-confirmation')
         for (const pOrder of pendingConfirmationOrders) {
-          const res = await confirmMarketplaceShipment(pOrder.id, pOrder.companyId, 'HERMES')
+          const carrier = resolveOrderCarrier(pOrder, 'HERMES')
+          const res = await confirmMarketplaceShipment(pOrder.id, pOrder.companyId, carrier)
           if (res.success) {
             confirmationsCount++
           }

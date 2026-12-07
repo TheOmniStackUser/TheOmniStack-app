@@ -1543,17 +1543,10 @@ export async function retryMarketplaceConfirmationAction(orderId: string) {
     const isOtto = order.marketplace === 'otto'
     const ottoReturnAddressCarrierId = isOtto ? (integration.metadata as any)?.returnAddressCarrierId : undefined
 
-    let carrier = 'DHL'
-    if (order.trackingNumber) {
-      const tn = order.trackingNumber.trim()
-      if (tn.startsWith('0034') || tn.startsWith('05') || tn.length === 14) {
-        carrier = 'DHL'
-      } else if (tn.length >= 16) {
-        carrier = 'HERMES'
-      }
-    }
+    const { resolveOrderCarrier } = await import('@/lib/marketplace-confirmation')
+    const carrier = resolveOrderCarrier(order, 'DHL')
 
-    console.log(`[Retry-Marketplace-Action] Confirming shipment for ${targetMarketplaceOrderId} on ${order.marketplace}...`)
+    console.log(`[Retry-Marketplace-Action] Confirming shipment for ${targetMarketplaceOrderId} on ${order.marketplace} (carrier: ${carrier})...`)
 
     await adapter.confirmShipment(
       targetMarketplaceOrderId,

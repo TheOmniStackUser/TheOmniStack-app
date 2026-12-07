@@ -211,7 +211,8 @@ export async function GET(request: NextRequest) {
     const metadata = {
       ...(integration.metadata as any || {}),
       installationId,
-      appId: finalAppId
+      appId: finalAppId,
+      connectionType: 'service_partner',
     }
 
     await db
