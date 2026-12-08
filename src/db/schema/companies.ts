@@ -126,6 +126,7 @@ export const companies = pgTable('companies', {
     encryption?: 'ssl' | 'tls' | 'none';
     fromEmail?: string;
     fromName?: string;
+    bccEmail?: string;
   }>(),
 
   // Configurable automated order sync

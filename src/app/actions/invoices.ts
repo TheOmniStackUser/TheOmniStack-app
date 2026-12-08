@@ -250,6 +250,20 @@ export async function generateMissingInvoicesAction(options: { fetchMarketplace?
 
           if (updatedOrder?.invoiceId) {
             generated++
+            if ((integration.metadata as any)?.autoEmailInvoice) {
+              try {
+                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                await autoSendInvoiceEmailForOrder({
+                  orderId: order.id,
+                  companyId,
+                  invoiceId: updatedOrder.invoiceId,
+                  integration,
+                  userId: auth.userId,
+                })
+              } catch (emailErr) {
+                console.error(`[Action] Warning: Auto-email failed for order ${order.marketplaceOrderId}:`, emailErr)
+              }
+            }
           } else {
             throw new Error(`Marktplatz-Rechnung konnte nicht heruntergeladen werden (Adapter lieferte kein Dokument).`)
           }
@@ -261,6 +275,22 @@ export async function generateMissingInvoicesAction(options: { fetchMarketplace?
         const result = await createInvoiceForOrder(order.id, companyId, { txContext: undefined })
         if (result && !result.skipped) {
           generated++
+          if (integration && (integration.metadata as any)?.autoEmailInvoice) {
+            try {
+              const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+              await autoSendInvoiceEmailForOrder({
+                orderId: order.id,
+                companyId,
+                invoiceId: 'invoiceId' in result ? result.invoiceId : undefined,
+                pdfBuffer: 'pdfBuffer' in result ? result.pdfBuffer : undefined,
+                invoiceNumber: 'invoiceNumber' in result ? result.invoiceNumber : undefined,
+                integration,
+                userId: auth.userId,
+              })
+            } catch (emailErr) {
+              console.error(`[Action] Warning: Auto-email failed for order ${order.marketplaceOrderId}:`, emailErr)
+            }
+          }
         }
       }
     } catch (err) {
@@ -742,11 +772,16 @@ export async function sendInvoiceEmailAction(data: {
       smtpConfig = company.smtpSettings
     }
 
+    const bccEmail = (smtpConfig && company?.smtpSettings?.bccEmail)
+      ? company.smtpSettings.bccEmail.trim() || undefined
+      : undefined
+
     // 3. Send Email
     const { sendInvoiceEmail } = await import('@/lib/email')
     const emailResult = await sendInvoiceEmail({
       toEmail: data.recipientEmail,
       ccEmail: data.ccEmail,
+      bccEmail,
       replyTo,
       subject: data.subject,
       html: data.messageText,
@@ -763,7 +798,7 @@ export async function sendInvoiceEmailAction(data: {
     const logMessage = `${label} wurde per E-Mail versendet.
 Absender: ${data.senderEmail}
 Empfänger: ${data.recipientEmail}
-${data.ccEmail ? `CC: ${data.ccEmail}\n` : ''}Betreff: ${data.subject}`
+${data.ccEmail ? `CC: ${data.ccEmail}\n` : ''}${bccEmail ? `BCC: ${bccEmail}\n` : ''}Betreff: ${data.subject}`
 
     await db.insert(invoiceLogs).values({
       invoiceId: invoice.id,

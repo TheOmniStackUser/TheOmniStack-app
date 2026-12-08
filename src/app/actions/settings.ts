@@ -423,6 +423,7 @@ export async function saveCompanySmtpSettingsAction(prevState: any, formData: Fo
   const encryption = formData.get('encryption') as 'ssl' | 'tls' | 'none'
   const fromEmail = formData.get('fromEmail') as string
   const fromName = formData.get('fromName') as string
+  const bccEmail = (formData.get('bccEmail') as string)?.trim() || undefined
 
   const port = portRaw ? parseInt(portRaw, 10) : undefined
 
@@ -436,6 +437,7 @@ export async function saveCompanySmtpSettingsAction(prevState: any, formData: Fo
       encryption: encryption || undefined,
       fromEmail: fromEmail || undefined,
       fromName: fromName || undefined,
+      bccEmail,
     }
 
     await db

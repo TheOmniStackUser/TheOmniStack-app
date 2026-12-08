@@ -828,6 +828,14 @@ export async function syncShippedOrdersInvoices(
           if (downloadInvoice) {
             if (adapter) {
               const success = await downloadAndSaveMarketplaceInvoice(order, companyId, adapter)
+              if (success === true && (integration.metadata as any)?.autoEmailInvoice) {
+                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                await autoSendInvoiceEmailForOrder({
+                  orderId: order.id,
+                  companyId,
+                  integration,
+                })
+              }
               // Delay a bit to prevent rate limit
               await new Promise(resolve => setTimeout(resolve, 500))
               if (success === 'RATE_LIMIT') {

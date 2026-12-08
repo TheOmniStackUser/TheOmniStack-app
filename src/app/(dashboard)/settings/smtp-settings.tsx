@@ -73,7 +73,7 @@ export function SmtpSettings({ company }: { company: Company }) {
               type="text"
               defaultValue={smtp.host || ''}
               placeholder="smtp.example.com"
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
             />
           </div>
           <div className="space-y-2">
@@ -83,7 +83,7 @@ export function SmtpSettings({ company }: { company: Company }) {
               type="text"
               defaultValue={smtp.port || ''}
               placeholder="587"
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
             />
           </div>
           <div className="space-y-2">
@@ -93,7 +93,7 @@ export function SmtpSettings({ company }: { company: Company }) {
               type="text"
               defaultValue={smtp.username || ''}
               placeholder="user@example.com"
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
             />
           </div>
           <div className="space-y-2">
@@ -103,7 +103,7 @@ export function SmtpSettings({ company }: { company: Company }) {
               type="password"
               defaultValue={smtp.password || ''}
               placeholder="••••••••••••"
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
             />
           </div>
           <div className="space-y-2">
@@ -111,7 +111,7 @@ export function SmtpSettings({ company }: { company: Company }) {
             <select
               name="encryption"
               defaultValue={smtp.encryption || 'tls'}
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all bg-white text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all bg-white text-slate-900"
             >
               <option value="ssl">SSL/TLS (Port 465)</option>
               <option value="tls">STARTTLS (Port 587 / 25)</option>
@@ -125,7 +125,7 @@ export function SmtpSettings({ company }: { company: Company }) {
               type="email"
               defaultValue={smtp.fromEmail || ''}
               placeholder="info@yourcompany.com"
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
             />
           </div>
           <div className="space-y-2">
@@ -135,8 +135,23 @@ export function SmtpSettings({ company }: { company: Company }) {
               type="text"
               defaultValue={smtp.fromName || ''}
               placeholder="Musterfirma GmbH"
-              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-gray-900"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
             />
+          </div>
+          <div className="space-y-2 md:col-span-3">
+            <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">
+              BCC-Kopie-Adresse (Optional)
+            </label>
+            <input
+              name="bccEmail"
+              type="text"
+              defaultValue={smtp.bccEmail || ''}
+              placeholder="buchhaltung@yourcompany.com"
+              className="w-full px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-slate-900 placeholder:text-slate-500 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
+            />
+            <p className="text-xs text-slate-500">
+              Hinweis: Über SMTP versendete E-Mails erscheinen nicht automatisch im IMAP-Ordner „Gesendet“. Trage hier optional eine E-Mail-Adresse ein (mehrere per Komma trennbar), um automatisch eine Blindkopie (BCC) jeder versendeten Rechnung zu erhalten.
+            </p>
           </div>
         </div>
 

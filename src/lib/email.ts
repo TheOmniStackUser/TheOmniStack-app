@@ -108,6 +108,7 @@ export async function sendPasswordResetEmail(toEmail: string, token: string) {
 export async function sendInvoiceEmail({
   toEmail,
   ccEmail,
+  bccEmail,
   replyTo,
   subject,
   html,
@@ -117,6 +118,7 @@ export async function sendInvoiceEmail({
 }: {
   toEmail: string
   ccEmail?: string
+  bccEmail?: string
   replyTo: string
   subject: string
   html: string
@@ -138,6 +140,10 @@ export async function sendInvoiceEmail({
 
     const toEmailsArray = parseEmails(toEmail) || [];
     const ccEmailsArray = parseEmails(ccEmail);
+    const bccEmailsArray = parseEmails(bccEmail);
+    const formattedHtml = /<(?:div|p|br|table|html)\b/i.test(html)
+      ? html
+      : html.replace(/\n/g, '<br />');
 
     if (smtpConfig && smtpConfig.host && smtpConfig.fromEmail) {
       const nodemailer = await import('nodemailer')
@@ -171,9 +177,10 @@ export async function sendInvoiceEmail({
         from,
         to: toEmailsArray,
         cc: ccEmailsArray,
+        bcc: bccEmailsArray,
         replyTo: replyTo || undefined,
         subject: subject,
-        html: html.replace(/\n/g, '<br />'),
+        html: formattedHtml,
         attachments,
       })
 
@@ -190,9 +197,10 @@ export async function sendInvoiceEmail({
         from: DEFAULT_SENDER,
         to: toEmailsArray,
         cc: ccEmailsArray,
+        bcc: bccEmailsArray,
         replyTo: replyTo,
         subject: subject,
-        html: html.replace(/\n/g, '<br />'),
+        html: formattedHtml,
         attachments,
       })
 

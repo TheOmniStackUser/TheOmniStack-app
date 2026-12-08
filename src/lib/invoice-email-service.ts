@@ -172,9 +172,7 @@ Mit freundlichen Grüßen
       .split('{Firma}').join(company?.name || '')
       .split('{Link}').join(downloadUrl)
 
-    const htmlBody = `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1e293b;">
-${resolvedText.replace(/\n/g, '<br/>')}
-</div>`
+    const htmlBody = `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #1e293b;">${resolvedText.replace(/\n/g, '<br/>')}</div>`
 
     const subject = `Rechnung ${invNumber}${order.marketplaceOrderId ? ` (Bestellung ${order.marketplaceOrderId})` : ''}`
 
@@ -188,10 +186,15 @@ ${resolvedText.replace(/\n/g, '<br/>')}
       smtpConfig = company.smtpSettings
     }
 
+    const bccEmail = (company?.smtpSettings?.enabled && company.smtpSettings.bccEmail)
+      ? company.smtpSettings.bccEmail.trim() || undefined
+      : undefined
+
     // 10. Send email
     const { sendInvoiceEmail } = await import('@/lib/email')
     const emailResult = await sendInvoiceEmail({
       toEmail: recipientEmail,
+      bccEmail,
       replyTo: company?.email || defaultSender,
       subject,
       html: htmlBody,
@@ -209,7 +212,7 @@ ${resolvedText.replace(/\n/g, '<br/>')}
     // 11. Create audit log in invoiceLogs
     const logNote = `Rechnung wurde nach Versand/Labeldruck automatisch per E-Mail versendet.
 Absender: ${defaultSender}
-Empfänger: ${recipientEmail}
+Empfänger: ${recipientEmail}${bccEmail ? `\nBCC: ${bccEmail}` : ''}
 Betreff: ${subject}`
 
     await db.insert(invoiceLogs).values({

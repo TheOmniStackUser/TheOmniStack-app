@@ -402,6 +402,19 @@ export async function generateOrDownloadInvoicesBulkAction(orderIds: string[]) {
             const downloaded = await downloadAndSaveMarketplaceInvoice(order.id, order.companyId, adapter)
             if (downloaded) {
               successCount++
+              if ((integration.metadata as any)?.autoEmailInvoice) {
+                try {
+                  const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                  await autoSendInvoiceEmailForOrder({
+                    orderId: order.id,
+                    companyId: order.companyId,
+                    integration,
+                    userId: auth.userId,
+                  })
+                } catch (emailErr) {
+                  console.error(`[Bulk Invoices Action] Warning: Auto-email failed for order ${order.marketplaceOrderId}:`, emailErr)
+                }
+              }
             }
             // If not downloaded, we intentionally skip adding an error here because 
             // the background worker will automatically retry downloading it later once 
@@ -422,6 +435,22 @@ export async function generateOrDownloadInvoicesBulkAction(orderIds: string[]) {
                 )
               } catch (uploadErr) {
                 console.error(`[Bulk Invoices Action] Warning: Upload to marketplace failed for order ${order.marketplaceOrderId}:`, uploadErr)
+              }
+            }
+            if ((integration.metadata as any)?.autoEmailInvoice) {
+              try {
+                const { autoSendInvoiceEmailForOrder } = await import('@/lib/invoice-email-service')
+                await autoSendInvoiceEmailForOrder({
+                  orderId: order.id,
+                  companyId: order.companyId,
+                  invoiceId: 'invoiceId' in invResult ? invResult.invoiceId : undefined,
+                  pdfBuffer: invResult.pdfBuffer,
+                  invoiceNumber: invResult.invoiceNumber,
+                  integration,
+                  userId: auth.userId,
+                })
+              } catch (emailErr) {
+                console.error(`[Bulk Invoices Action] Warning: Auto-email failed for order ${order.marketplaceOrderId}:`, emailErr)
               }
             }
             successCount++
