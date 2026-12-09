@@ -23,6 +23,58 @@ import {
   getMergedDeliveryNotesPdf,
   getMergedShippingLabelsPdf,
 } from './delivery-notes'
+import {
+  cancelDhlShipmentBestEffort,
+  createDhlLabelForOrder,
+  extractPdfBase64,
+  listDhlProductsForCompany,
+  loadDhlContextForCompany,
+  prepareDhlShipmentPlan,
+  resolveDhlProductCode,
+} from '@/lib/dhl-service'
+
+async function confirmOrderShipmentBestEffort(params: {
+  orderId: string
+  companyId: string
+  marketplace: string | null
+  carrierUpper: string
+}): Promise<{
+  marketplaceConfirmed: boolean
+  confirmationError: string | null
+  marketplaceNotice?: string
+}> {
+  if (params.marketplace === 'manual') {
+    return { marketplaceConfirmed: true, confirmationError: null }
+  }
+  try {
+    const { confirmMarketplaceShipment } = await import('@/lib/marketplace-confirmation')
+    const confResult = await confirmMarketplaceShipment(
+      params.orderId,
+      params.companyId,
+      params.carrierUpper
+    )
+    if (confResult.success) {
+      return { marketplaceConfirmed: true, confirmationError: null }
+    }
+    const confirmationError = confResult.error || null
+    const marketplaceNotice =
+      params.marketplace === 'otto' &&
+      confResult.error?.includes('POSITION_ITEM_INCLUDED_IN_OTHER_SHIPMENT')
+        ? 'Otto Market does not allow overwriting tracking numbers via API once a shipment is reported. The new tracking number is saved in Omni Stack, but Otto seller portal must be updated manually if customer visibility is required.'
+        : undefined
+    return {
+      marketplaceConfirmed: false,
+      confirmationError,
+      marketplaceNotice,
+    }
+  } catch (confErr: any) {
+    console.warn('[generate_shipping_label] Marketplace confirmation failed:', confErr.message)
+    return {
+      marketplaceConfirmed: false,
+      confirmationError: confErr.message || 'Marketplace confirmation failed',
+    }
+  }
+}
 
 function getEanFromPayload(payload: any): string | null {
   if (!payload || typeof payload !== 'object') return null
@@ -309,7 +361,7 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
   {
     name: 'generate_bulk_shipping_labels',
     category: 'shipping',
-    description: 'Generate or merge shipping labels (outbound and return) for multiple orders into a single batch PDF (Versandlabels_Sammel). Automatically generates missing labels with the resolved or provided parcel class, and optionally replaces existing labels if replaceExisting is true.',
+    description: 'Generate or merge shipping labels (outbound and return) for multiple orders into a single batch PDF (Versandlabels_Sammel). Automatically generates missing labels with the resolved or provided parcel class (Hermes) or DHL product (DHL), and optionally replaces existing labels if replaceExisting is true.',
     parameters: {
       type: 'object',
       properties: {
@@ -320,6 +372,15 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
         },
         carrier: { type: 'string', enum: ['hermes', 'dhl', 'dpd'], description: 'Shipping carrier (default: hermes)' },
         parcelClass: { type: 'string', description: 'Hermes parcel class (XS, S, M, L, XL). If omitted, resolved via SKU/shoe detection (S) or company default (XS).' },
+        dhlProduct: {
+          type: 'string',
+          description:
+            'Optional DHL product code or alias when carrier is dhl (e.g. V01PAK / dhl_paket, V62WP / warenpost, V62KP / dhl_kleinpaket, V01PRIO / dhl_paket_prio for DE; V66WPI / warenpost_international, V53WPAK / dhl_paket_international, V54EPAK / dhl_europaket, V55PAK / dhl_paket_connect for foreign destinations). Validated per destination country.',
+        },
+        withReturnLabel: {
+          type: 'boolean',
+          description: 'Optional DHL Beilegeretoure flag (whether to enclose a DHL return label). Defaults to product/marketplace setting.',
+        },
         weightKg: { type: 'number', description: 'Total parcel weight in kg' },
         replaceExisting: { type: 'boolean', description: 'Whether to void and re-issue existing labels for these orders (default: false)' },
       },
@@ -1038,18 +1099,47 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
     },
   },
   {
-    name: 'generate_shipping_label',
+    name: 'list_dhl_products',
     category: 'shipping',
-    description: 'Generate a carrier shipping label (Hermes, DHL, or DPD) for an order, record the tracking code, mark the order as shipped, and automatically confirm the shipment and tracking code to the connected marketplace (Otto, About You, Decathlon, Amazon, etc.). Idempotent by default: If the order already has a tracking number or label URL, returns the existing label immediately without duplicate carrier charges. Set replaceExisting: true to void/replace an existing label and create a new one with given/resolved parcelClass and weight, re-issuing return labels for About You and pushing the new tracking to marketplaces. Set dryRun: true to preview resolution without creating carrier charges.',
+    description:
+      'List configured DHL products (with billing numbers and procedure IDs) available for a specific order or destination country, including which product would be used as default and which products are incompatible with the destination country.',
     parameters: {
       type: 'object',
       properties: {
-        orderId: { type: 'string', description: 'Order ID (UUID)' },
-        carrier: { type: 'string', enum: ['dhl', 'hermes', 'dpd'], description: 'Shipping carrier (default: hermes)' },
+        orderId: {
+          type: 'string',
+          description: 'Optional order ID (UUID) or marketplaceOrderId to evaluate against that order’s shippingCountry',
+        },
+        country: {
+          type: 'string',
+          description: 'Optional 2-letter or 3-letter ISO destination country code (e.g. "DE", "FR", "AT", "CH"). Used when orderId is not provided.',
+        },
+      },
+    },
+  },
+  {
+    name: 'generate_shipping_label',
+    category: 'shipping',
+    description:
+      'Generate a carrier shipping label (Hermes, DHL, or DPD) for an order, record the tracking code, mark the order as shipped, and automatically confirm the shipment and tracking code to the connected marketplace (Otto, About You, Decathlon, Amazon, etc.). For DHL, creates a real DHL Parcel DE Shipping v2 label with optional dhlProduct selection (validated per destination country) and optional withReturnLabel (Beilegeretoure). Idempotent by default: if the order already has a tracking number or label URL, returns the existing label immediately without duplicate carrier charges. Set replaceExisting: true to void/replace an existing label and push new tracking to marketplaces. Set dryRun: true to preview resolution without creating carrier charges.',
+    parameters: {
+      type: 'object',
+      properties: {
+        orderId: { type: 'string', description: 'Order ID (UUID) or marketplaceOrderId' },
+        carrier: { type: 'string', enum: ['dhl', 'hermes', 'dpd'], description: 'Shipping carrier (default: hermes, or dhl when dhlProduct is specified)' },
         parcelClass: { type: 'string', description: 'Parcel class for Hermes (XS, S, M, L, XL). If omitted, automatically resolved via per-SKU shoe/boot detection (S) or company default (XS).' },
+        dhlProduct: {
+          type: 'string',
+          description:
+            'Optional DHL product code or alias when carrier is dhl: V01PAK (dhl_paket), V62WP (warenpost), V62KP (dhl_kleinpaket), V01PRIO (dhl_paket_prio) for domestic DE; V66WPI (warenpost_international), V53WPAK (dhl_paket_international), V54EPAK (dhl_europaket), V55PAK (dhl_paket_connect) for international destinations. Validated against destination country.',
+        },
+        withReturnLabel: {
+          type: 'boolean',
+          description: 'Optional DHL Beilegeretoure flag (enclose a return label). Defaults to the product/marketplace configuration when omitted.',
+        },
         weightKg: { type: 'number', description: 'Total parcel weight in kg' },
-        replaceExisting: { type: 'boolean', description: 'If true, voids any existing label and re-issues a new label with given parcelClass/weight, recreating return labels and updating connected marketplaces (default: false)' },
-        dryRun: { type: 'boolean', description: 'If true, validates address and resolves carrier, parcel class, and weight without creating a label or charging carrier (default: false)' },
+        replaceExisting: { type: 'boolean', description: 'If true, voids any existing label and re-issues a new label with given/resolved parcelClass or dhlProduct and weight, recreating return labels and updating connected marketplaces (default: false)' },
+        dryRun: { type: 'boolean', description: 'If true, validates address and resolves carrier, parcel class or DHL product/billing number/procedure, and weight without creating a label or charging carrier (default: false)' },
       },
       required: ['orderId'],
     },
@@ -1531,26 +1621,61 @@ export async function executeTool(
           return { success: false, error: 'orderIds array cannot be empty.' }
         }
 
+        if (params.dhlProduct !== undefined && params.dhlProduct !== null && String(params.dhlProduct).trim() !== '') {
+          if (params.carrier && String(params.carrier).toLowerCase() !== 'dhl') {
+            return { success: false, error: "Parameter 'dhlProduct' can only be used when carrier is 'dhl'." }
+          }
+          const preCheck = resolveDhlProductCode(String(params.dhlProduct))
+          if (!preCheck.ok) {
+            return { success: false, error: preCheck.error }
+          }
+        }
+
         // Generate or re-issue labels for any orders that need them
         const targetOrders = await db
           .select()
           .from(orders)
           .where(and(eq(orders.companyId, companyId), inArray(orders.id, orderIds)))
 
+        const generationResults: Array<{ orderId: string; success: boolean; error?: string; trackingNumber?: string; dhlProduct?: string }> = []
+        const generationErrors: Array<{ orderId: string; error: string }> = []
+
         for (const targetOrder of targetOrders) {
           const needsLabel = !targetOrder.labelUrl || params.replaceExisting
           if (needsLabel) {
-            await executeTool(
+            const genRes = await executeTool(
               'generate_shipping_label',
               {
                 orderId: targetOrder.id,
                 carrier: params.carrier,
                 parcelClass: params.parcelClass,
+                dhlProduct: params.dhlProduct,
+                withReturnLabel: params.withReturnLabel,
                 weightKg: params.weightKg,
                 replaceExisting: params.replaceExisting,
               },
               ctx
             )
+            if (!genRes.success) {
+              const errMsg = genRes.error || `Label generation failed for order ${targetOrder.id}`
+              generationErrors.push({ orderId: targetOrder.id, error: errMsg })
+              generationResults.push({ orderId: targetOrder.id, success: false, error: errMsg })
+            } else {
+              generationResults.push({
+                orderId: targetOrder.id,
+                success: true,
+                trackingNumber: genRes.data?.trackingNumber,
+                dhlProduct: genRes.data?.dhlProduct,
+              })
+            }
+          }
+        }
+
+        if (generationResults.length > 0 && generationErrors.length === generationResults.length) {
+          return {
+            success: false,
+            error: generationErrors.map((e) => e.error).join('; '),
+            data: { errors: generationErrors },
           }
         }
 
@@ -1567,6 +1692,8 @@ export async function executeTool(
             downloadUrl,
             pdfBase64,
             pdfUrl: `data:application/pdf;base64,${pdfBase64}`,
+            ...(generationErrors.length > 0 ? { errors: generationErrors } : {}),
+            ...(generationResults.length > 0 ? { generatedLabels: generationResults } : {}),
           },
         }
       }
@@ -4702,6 +4829,14 @@ export async function executeTool(
         }
       }
 
+      case 'list_dhl_products': {
+        return await listDhlProductsForCompany({
+          companyId: ctx.companyId,
+          orderIdentifier: params.orderId,
+          country: params.country,
+        })
+      }
+
       case 'generate_shipping_label': {
         const companyId = ctx.companyId
         const targetId = params.orderId
@@ -4719,25 +4854,132 @@ export async function executeTool(
 
         if (!order) return { success: false, error: `Order '${targetId}' not found.` }
 
-        const requestedCarrier = (params.carrier || order.carrier || 'hermes').toLowerCase()
+        const explicitCarrier =
+          typeof params.carrier === 'string' && params.carrier.trim() !== ''
+            ? params.carrier.trim().toLowerCase()
+            : undefined
+        const hasExplicitDhlProduct =
+          typeof params.dhlProduct === 'string' && params.dhlProduct.trim() !== ''
 
-        // Resolve parcel class dynamically (Explicit > Per-SKU shoe/boot = S > Company default > Global default XS)
-        const { resolveParcelClassForOrder } = await import('@/lib/parcel-class-resolver')
-        const resolution = await resolveParcelClassForOrder({
-          order,
-          orderId: order.id,
-          companyId,
-          explicitParcelClass: params.parcelClass,
-        })
-        const parcelClass = resolution.parcelClass
-        const resolvedWeight = params.weightKg
-          ? Number(params.weightKg)
+        if (hasExplicitDhlProduct && explicitCarrier && explicitCarrier !== 'dhl') {
+          return {
+            success: false,
+            error: `dhlProduct ('${params.dhlProduct}') is only valid when carrier is 'dhl' (got carrier '${explicitCarrier}').`,
+          }
+        }
+
+        const requestedCarrier = (
+          explicitCarrier ||
+          (hasExplicitDhlProduct ? 'dhl' : undefined) ||
+          order.carrier ||
+          'hermes'
+        ).toLowerCase()
+
+        const explicitWithReturnLabel =
+          typeof params.withReturnLabel === 'boolean'
+            ? params.withReturnLabel
+            : typeof params.withReturnLabel === 'string'
+              ? params.withReturnLabel.trim().toLowerCase() === 'true'
+              : undefined
+
+        const explicitWeightKg =
+          params.weightKg !== undefined && params.weightKg !== null && params.weightKg !== ''
+            ? Number(params.weightKg)
+            : undefined
+        if (explicitWeightKg !== undefined && (!Number.isFinite(explicitWeightKg) || explicitWeightKg <= 0)) {
+          return { success: false, error: 'weightKg must be a positive number.' }
+        }
+
+        // Resolve parcel class only for non-DHL carriers (DHL uses dhlProduct + weightKg)
+        let parcelClass = order.parcelClass || 'XS'
+        let resolution: any = null
+        if (requestedCarrier !== 'dhl') {
+          const { resolveParcelClassForOrder } = await import('@/lib/parcel-class-resolver')
+          resolution = await resolveParcelClassForOrder({
+            order,
+            orderId: order.id,
+            companyId,
+            explicitParcelClass: params.parcelClass,
+          })
+          parcelClass = resolution.parcelClass
+        }
+
+        const resolvedWeight = explicitWeightKg
+          ? explicitWeightKg
           : order.totalWeight
           ? Number(order.totalWeight)
           : 1.0
 
         // ─── DRY RUN MODE ────────────────────────────────────────────────────────
         if (params.dryRun) {
+          if (requestedCarrier === 'dhl') {
+            const dhlCtx = await loadDhlContextForCompany(companyId, {
+              allowMissingCompanyAddress: true,
+            })
+            if (!dhlCtx.ok) {
+              return { success: false, error: dhlCtx.error }
+            }
+
+            const planResult = await prepareDhlShipmentPlan({
+              companyId,
+              order,
+              company: dhlCtx.company,
+              config: dhlCtx.config,
+              domesticZone: dhlCtx.domesticZone,
+              missingCompanyFields: dhlCtx.missingCompanyFields,
+              explicitProductInput: hasExplicitDhlProduct ? params.dhlProduct : undefined,
+              explicitWeightKg,
+              explicitWithReturnLabel,
+              allowIncompleteAddressForDryRun: true,
+            })
+            if (!planResult.ok) {
+              return { success: false, error: planResult.error }
+            }
+
+            const plan = planResult.plan
+            return {
+              success: true,
+              data: {
+                dryRun: true,
+                orderId: order.id,
+                marketplaceOrderId: order.marketplaceOrderId,
+                marketplace: order.marketplace,
+                carrier: 'dhl',
+                dhlProduct: plan.productCode,
+                dhlProductName: plan.productName,
+                dhlProductSource: plan.productSource,
+                billingNumber: plan.billingNumber,
+                procedure: plan.procedure,
+                withReturnLabel: plan.withReturnLabel,
+                returnBillingNumber: plan.returnBillingNumber,
+                weightKg: plan.weightKg,
+                weightSource: plan.weightSource,
+                isDomestic: plan.isDomestic,
+                isNonEu: plan.isNonEu,
+                destinationCountry: plan.destinationCountryIso3,
+                additionalServices: plan.additionalServices,
+                existingLabel: {
+                  hasLabel: Boolean(order.trackingNumber || order.labelUrl),
+                  trackingNumber: order.trackingNumber || null,
+                  parcelClass: order.parcelClass || null,
+                },
+                validation: {
+                  valid: plan.missingCompanyFields.length === 0 && plan.addressWarnings.length === 0,
+                  missingCompanyFields: plan.missingCompanyFields,
+                  addressWarnings: plan.addressWarnings,
+                },
+                recipient: {
+                  name: order.shippingName || order.buyerName || 'Empfänger',
+                  street: order.shippingStreet,
+                  zip: order.shippingZip,
+                  city: order.shippingCity,
+                  country: order.shippingCountry || 'DE',
+                },
+                message: `[Dry Run] Validation successful. Carrier: DHL, Product: ${plan.productCode} (${plan.productName}, ${plan.productSource}), Weight: ${plan.weightKg} kg (${plan.weightSource}), Return label: ${plan.withReturnLabel ? 'yes' : 'no'}. No carrier charges incurred.`,
+              },
+            }
+          }
+
           const [company] = await db.select().from(companies).where(eq(companies.id, companyId)).limit(1)
           const missingCompanyFields: string[] = []
           if (!company?.street) missingCompanyFields.push('street')
@@ -4792,7 +5034,8 @@ export async function executeTool(
           if (order.marketplace !== 'manual' && order.marketplaceConfirmationStatus !== 'confirmed') {
             try {
               const { confirmMarketplaceShipment } = await import('@/lib/marketplace-confirmation')
-              await confirmMarketplaceShipment(order.id, companyId, (requestedCarrier || 'HERMES').toUpperCase())
+              const effectiveCarrier = (order.carrier || requestedCarrier || 'HERMES').toUpperCase()
+              await confirmMarketplaceShipment(order.id, companyId, effectiveCarrier)
             } catch (err: any) {
               console.warn('[generate_shipping_label] Retrying confirmation on existing label failed:', err.message)
             }
@@ -4810,16 +5053,19 @@ export async function executeTool(
             .where(eq(orders.id, order.id))
             .limit(1)
 
+          const effectiveCarrier = refreshed?.carrier || order.carrier || requestedCarrier
           return {
             success: true,
             data: {
               orderId: order.id,
               trackingNumber: order.trackingNumber,
               labelUrl: order.labelUrl,
+              labelBase64: extractPdfBase64(order.labelUrl),
               returnTrackingNumber: order.returnTrackingNumber || null,
               returnLabelUrl: order.returnLabelUrl || null,
-              carrier: refreshed?.carrier || order.carrier || requestedCarrier,
-              parcelClass: refreshed?.parcelClass || order.parcelClass || parcelClass,
+              returnLabelBase64: extractPdfBase64(order.returnLabelUrl),
+              carrier: effectiveCarrier,
+              parcelClass: effectiveCarrier === 'dhl' ? refreshed?.parcelClass || order.parcelClass || null : refreshed?.parcelClass || order.parcelClass || parcelClass,
               weightKg: order.totalWeight ? Number(order.totalWeight) : resolvedWeight,
               status: order.status,
               marketplaceConfirmationStatus: refreshed?.marketplaceConfirmationStatus || order.marketplaceConfirmationStatus,
@@ -4832,6 +5078,93 @@ export async function executeTool(
 
         const previousTrackingNumber = order.trackingNumber
 
+        if (requestedCarrier === 'dhl') {
+          const dhlCtx = await loadDhlContextForCompany(companyId)
+          if (!dhlCtx.ok) {
+            return { success: false, error: dhlCtx.error }
+          }
+
+          const planResult = await prepareDhlShipmentPlan({
+            companyId,
+            order,
+            company: dhlCtx.company,
+            config: dhlCtx.config,
+            domesticZone: dhlCtx.domesticZone,
+            missingCompanyFields: dhlCtx.missingCompanyFields,
+            explicitProductInput: hasExplicitDhlProduct ? params.dhlProduct : undefined,
+            explicitWeightKg,
+            explicitWithReturnLabel,
+          })
+          if (!planResult.ok) {
+            return { success: false, error: planResult.error }
+          }
+          const plan = planResult.plan
+
+          if (isExisting && shouldReplace && previousTrackingNumber) {
+            if (order.carrier === 'dhl') {
+              console.log(`[generate_shipping_label] Voiding previous DHL label ${previousTrackingNumber} on re-issue for order ${order.id}`)
+              await cancelDhlShipmentBestEffort(companyId, previousTrackingNumber)
+            } else if (order.carrier === 'hermes' || !order.carrier) {
+              try {
+                const { HermesAdapter } = await import('@/adapters/shipping/hermes')
+                const hermes = await HermesAdapter.initialize(companyId)
+                console.log(`[generate_shipping_label] Voiding previous Hermes label ${previousTrackingNumber} on DHL re-issue for order ${order.id}`)
+                await hermes.cancelShipment(previousTrackingNumber).catch(console.warn)
+              } catch (err: any) {
+                console.warn('[generate_shipping_label] Voiding previous Hermes label failed:', err.message)
+              }
+            }
+          }
+
+          const createResult = await createDhlLabelForOrder({
+            companyId,
+            order,
+            plan,
+            baseUrl: dhlCtx.baseUrl,
+            basicAuth: dhlCtx.basicAuth,
+            apiKey: dhlCtx.apiKey,
+            setShippingStatusAndWeight: true,
+          })
+          if (!createResult.ok) {
+            return { success: false, error: createResult.error }
+          }
+          const created = createResult.data
+
+          const conf = await confirmOrderShipmentBestEffort({
+            orderId: order.id,
+            companyId,
+            marketplace: order.marketplace,
+            carrierUpper: 'DHL',
+          })
+
+          return {
+            success: true,
+            data: {
+              orderId: order.id,
+              trackingNumber: created.trackingNumber,
+              labelUrl: created.labelUrl,
+              labelBase64: created.labelBase64,
+              returnTrackingNumber: created.returnTrackingNumber,
+              returnLabelUrl: created.returnLabelUrl,
+              returnLabelBase64: created.returnLabelBase64,
+              carrier: 'dhl',
+              dhlProduct: created.productCode,
+              dhlProductName: created.productName,
+              billingNumber: created.billingNumber,
+              procedure: created.procedure,
+              withReturnLabel: created.withReturnLabel,
+              weightKg: created.weightKg,
+              status: 'shipped',
+              marketplaceConfirmationStatus: conf.marketplaceConfirmed ? 'confirmed' : 'failed',
+              marketplaceConfirmationError: conf.confirmationError,
+              marketplaceNotice: conf.marketplaceNotice,
+              isExisting: false,
+              isReissued: isExisting && shouldReplace,
+              previousTrackingNumber: isExisting && shouldReplace ? previousTrackingNumber : undefined,
+            },
+          }
+        }
+
         if (requestedCarrier === 'hermes') {
           try {
             const { HermesAdapter } = await import('@/adapters/shipping/hermes')
@@ -4842,8 +5175,13 @@ export async function executeTool(
             }
 
             if (isExisting && shouldReplace && previousTrackingNumber) {
-              console.log(`[generate_shipping_label] Voiding previous Hermes label ${previousTrackingNumber} on re-issue for order ${order.id}`)
-              await hermes.cancelShipment(previousTrackingNumber).catch(console.warn)
+              if (order.carrier === 'dhl') {
+                console.log(`[generate_shipping_label] Voiding previous DHL label ${previousTrackingNumber} on Hermes re-issue for order ${order.id}`)
+                await cancelDhlShipmentBestEffort(companyId, previousTrackingNumber)
+              } else {
+                console.log(`[generate_shipping_label] Voiding previous Hermes label ${previousTrackingNumber} on re-issue for order ${order.id}`)
+                await hermes.cancelShipment(previousTrackingNumber).catch(console.warn)
+              }
             }
 
             const { labelUrl, returnLabelUrl, trackingNumber, returnTrackingNumber } = await hermes.generateLabelForOrder(order, company, parcelClass)
@@ -4865,29 +5203,12 @@ export async function executeTool(
               })
               .where(eq(orders.id, order.id))
 
-            // Auto-confirm shipment on marketplace immediately
-            let marketplaceConfirmed = false
-            let confirmationError: string | null = null
-            let marketplaceNotice: string | null = null
-
-            if (order.marketplace !== 'manual') {
-              try {
-                const { confirmMarketplaceShipment } = await import('@/lib/marketplace-confirmation')
-                const confResult = await confirmMarketplaceShipment(order.id, companyId, 'HERMES')
-                marketplaceConfirmed = confResult.success
-                if (!confResult.success) {
-                  confirmationError = confResult.error || null
-                  if (order.marketplace === 'otto' && confResult.error?.includes('POSITION_ITEM_INCLUDED_IN_OTHER_SHIPMENT')) {
-                    marketplaceNotice = 'Otto Market does not allow overwriting tracking numbers via API once a shipment is reported. The new tracking number is saved in Omni Stack, but Otto seller portal must be updated manually if customer visibility is required.'
-                  }
-                }
-              } catch (confErr: any) {
-                console.warn('[generate_shipping_label] Marketplace confirmation failed:', confErr.message)
-                confirmationError = confErr.message
-              }
-            } else {
-              marketplaceConfirmed = true
-            }
+            const conf = await confirmOrderShipmentBestEffort({
+              orderId: order.id,
+              companyId,
+              marketplace: order.marketplace,
+              carrierUpper: 'HERMES',
+            })
 
             return {
               success: true,
@@ -4895,16 +5216,18 @@ export async function executeTool(
                 orderId: order.id,
                 trackingNumber,
                 labelUrl,
+                labelBase64: extractPdfBase64(labelUrl),
                 returnTrackingNumber: returnTrackingNumber || null,
                 returnLabelUrl: returnLabelUrl || null,
+                returnLabelBase64: extractPdfBase64(returnLabelUrl),
                 carrier: 'hermes',
                 parcelClass,
                 parcelClassResolution: resolution,
                 weightKg: resolvedWeight,
                 status: 'shipped',
-                marketplaceConfirmationStatus: marketplaceConfirmed ? 'confirmed' : 'failed',
-                marketplaceConfirmationError: confirmationError,
-                marketplaceNotice: marketplaceNotice || undefined,
+                marketplaceConfirmationStatus: conf.marketplaceConfirmed ? 'confirmed' : 'failed',
+                marketplaceConfirmationError: conf.confirmationError,
+                marketplaceNotice: conf.marketplaceNotice,
                 isExisting: false,
                 isReissued: isExisting && shouldReplace,
                 previousTrackingNumber: isExisting && shouldReplace ? previousTrackingNumber : undefined,
@@ -4919,7 +5242,7 @@ export async function executeTool(
           }
         }
 
-        // Fallback for non-Hermes carrier (or test tracking)
+        // Fallback for other non-Hermes, non-DHL carriers (e.g. DPD/manual carrier tracking placeholder)
         const trackingNum = `TRACK-${Date.now().toString().slice(-8)}`
         const [updated] = await db
           .update(orders)
@@ -4940,24 +5263,12 @@ export async function executeTool(
             shippingStatus: orders.shippingStatus,
           })
 
-        // Auto-confirm shipment on marketplace immediately if not manual
-        let marketplaceConfirmed = false
-        let confirmationError: string | null = null
-        if (order.marketplace !== 'manual') {
-          try {
-            const { confirmMarketplaceShipment } = await import('@/lib/marketplace-confirmation')
-            const confResult = await confirmMarketplaceShipment(order.id, companyId, (params.carrier || 'DHL').toUpperCase())
-            marketplaceConfirmed = confResult.success
-            if (!confResult.success) {
-              confirmationError = confResult.error || null
-            }
-          } catch (confErr: any) {
-            console.warn('[generate_shipping_label] Auto-confirmation on marketplace failed:', confErr.message)
-            confirmationError = confErr.message
-          }
-        } else {
-          marketplaceConfirmed = true
-        }
+        const conf = await confirmOrderShipmentBestEffort({
+          orderId: order.id,
+          companyId,
+          marketplace: order.marketplace,
+          carrierUpper: (requestedCarrier || 'DPD').toUpperCase(),
+        })
 
         return {
           success: true,
@@ -4969,8 +5280,9 @@ export async function executeTool(
             parcelClassResolution: resolution,
             weightKg: resolvedWeight,
             status: updated.status,
-            marketplaceConfirmationStatus: marketplaceConfirmed ? 'confirmed' : 'failed',
-            marketplaceConfirmationError: confirmationError,
+            marketplaceConfirmationStatus: conf.marketplaceConfirmed ? 'confirmed' : 'failed',
+            marketplaceConfirmationError: conf.confirmationError,
+            marketplaceNotice: conf.marketplaceNotice,
             isExisting: false,
             isReissued: isExisting && shouldReplace,
             previousTrackingNumber: isExisting && shouldReplace ? previousTrackingNumber : undefined,
@@ -5006,8 +5318,12 @@ export async function executeTool(
           }
         }
 
-        // Void Hermes shipment if carrier was hermes
-        if (order.carrier === 'hermes' || !order.carrier) {
+        // Void DHL or Hermes shipment (best-effort)
+        if (order.carrier === 'dhl') {
+          if (previousTrackingNumber) {
+            await cancelDhlShipmentBestEffort(companyId, previousTrackingNumber)
+          }
+        } else if (order.carrier === 'hermes' || !order.carrier) {
           try {
             const { HermesAdapter } = await import('@/adapters/shipping/hermes')
             const hermes = await HermesAdapter.initialize(companyId)

@@ -15,6 +15,12 @@ import { OttoAdapter } from '@/adapters/marketplace/otto'
 import { AboutYouAdapter } from '@/adapters/marketplace/aboutyou'
 import { normalizePostalCode, splitStreet } from '@/lib/postal-codes'
 import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import {
+  loadDhlContextForCompany,
+  fetchPendingDhlOrders,
+  prepareDhlShipmentPlan,
+  createDhlLabelForOrder,
+} from '@/lib/dhl-service'
 
 /**
  * Matches the active marketplace integration row for a persisted order
@@ -478,90 +484,19 @@ export async function generateDhlLabelsAction(
   const auth = await requireAuth()
 
   try {
-    // 1. Load DHL config from DB
-    const [integration] = await db
-      .select()
-      .from(marketplaceIntegrations)
-      .where(
-        and(
-          eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
-          eq(marketplaceIntegrations.type, 'dhl'),
-          eq(marketplaceIntegrations.isActive, true)
-        )
-      )
-      .limit(1)
-
-    if (!integration?.metadata) {
-      return { error: 'DHL ist nicht konfiguriert. Bitte richte die DHL-Verbindung unter Integrationen ein.' }
+    // 1. Load & validate DHL config, credentials, company address, and base billing number
+    const dhlCtx = await loadDhlContextForCompany(auth.activeCompanyId)
+    if (!dhlCtx.ok) {
+      return { error: dhlCtx.error }
     }
 
-    const config = integration.metadata as DhlConfig
-
-    if (!config || !config.username || !config.password) {
-      return { error: 'DHL Zugangsdaten fehlen. Bitte überprüfe die DHL-Konfiguration unter Integrationen.' }
-    }
-
-    const apiKey = (config.apiKey || '').trim() || process.env.DHL_API_KEY
-    if (!apiKey) {
-      return { error: 'Systemfehler: DHL API Key fehlt. Bitte kontaktiere den Support (globale Server-Konfiguration).' }
-    }
-
-    // 1.5 Fetch company details for sender address
-    const [company] = await db
-      .select()
-      .from(companies)
-      .where(eq(companies.id, auth.activeCompanyId))
-      .limit(1)
-
-    if (!company) {
-      return { error: 'Unternehmensdaten konnten nicht geladen werden.' }
-    }
-
-    if (!company.street || !company.zip || !company.city) {
-      return { error: 'Keine Rechnungsadresse hinterlegt. Bitte trage deine Rechnungsadresse in den Firmeinstellungen ein, bevor du Versandlabels erstellst.' }
-    }
+    const { config, apiKey, company, baseUrl, basicAuth, domesticZone } = dhlCtx
 
     // 2. Find pending orders (or specific orders if orderIds is provided)
-    const pendingOrders = await db
-      .select()
-      .from(orders)
-      .where(
-        and(
-          eq(orders.companyId, auth.activeCompanyId),
-          orderIds && orderIds.length > 0 ? inArray(orders.id, orderIds) : ne(orders.status, 'shipped')
-        )
-      )
-
+    const pendingOrders = await fetchPendingDhlOrders(auth.activeCompanyId, orderIds)
     if (pendingOrders.length === 0) {
       return { error: 'Es wurden keine passenden Bestellungen gefunden.' }
     }
-
-    // 3. Find the default domestic zone (or first zone/product with a billing number)
-    const matchingDomesticProduct = config.products?.find(p => p.productCode === 'V01PAK' && p.billingNumber)
-      ?? config.products?.find(p => p.billingNumber)
-    const domesticZone = config.zones?.find(z => z.id === 'domestic' && z.billingNumber)
-      ?? config.zones?.find(z => z.billingNumber)
-      ?? (matchingDomesticProduct ? {
-          id: 'domestic',
-          name: matchingDomesticProduct.name,
-          billingNumber: matchingDomesticProduct.billingNumber!,
-          returnBillingNumber: matchingDomesticProduct.returnBillingNumber || '',
-          productCode: matchingDomesticProduct.productCode,
-          description: ''
-        } : undefined)
-
-    if (!domesticZone?.billingNumber) {
-      return { error: 'Keine DHL Abrechnungsnummer konfiguriert. Bitte trage die Produkte und Abrechnungsnummern unter Integrationen → DHL → Produkte ein.' }
-    }
-
-    // Validate billing number: DHL requires exactly 14 digits
-    const billingNum = domesticZone.billingNumber.replace(/\s/g, '')
-    if (billingNum.length !== 14) {
-      return { error: `Die DHL Abrechnungsnummer muss exakt 14 Zeichen haben (Format: 10-stellige Kundennummer + 2-stellige Verfahrens-ID + 2-stellige Partner-ID), aktuell: ${billingNum.length} Zeichen. Beispiel: 33844215670101` }
-    }
-
-    const returnBillingNum = domesticZone.returnBillingNumber?.replace(/\s/g, '')
-      || config.products?.find(p => p.productCode === 'V07PAK' && p.billingNumber)?.billingNumber?.replace(/\s/g, '')
 
     // Fetch active integrations and initialize adapters dynamically
     const activeIntegrations = await db
@@ -592,456 +527,44 @@ export async function generateDhlLabelsAction(
       }
     }
 
-    const baseUrl = config.environment === 'sandbox'
-      ? 'https://api-sandbox.dhl.com/parcel/de/shipping/v2'
-      : 'https://api-eu.dhl.com/parcel/de/shipping/v2'
-
-    const basicAuth = Buffer.from(`${config.username}:${config.password}`).toString('base64')
-
     interface ShippingTaskResult {
-      success: boolean;
-      orderId?: string;
-      error?: string;
-      labels?: string[];
+      success: boolean
+      orderId?: string
+      error?: string
+      labels?: string[]
     }
 
-    const tasks = pendingOrders.map(order => async (): Promise<ShippingTaskResult> => {
+    const tasks = pendingOrders.map((order) => async (): Promise<ShippingTaskResult> => {
       try {
-        const { street: rawConsigneeStreet, houseNo: consigneeHouseNo } = splitStreet(order.shippingStreet)
-        const consigneeStreet = (rawConsigneeStreet || '').replace(/[,;]+$/, '').trim()
-
-        if (!consigneeStreet || !order.shippingCity || !order.shippingZip) {
-          const missingFields: string[] = []
-          if (!consigneeStreet) missingFields.push('Straße')
-          if (!order.shippingZip) missingFields.push('PLZ')
-          if (!order.shippingCity) missingFields.push('Ort')
-          throw new Error(`Bestellung ${order.marketplaceOrderId ?? order.id}: Lieferadresse ist unvollständig (${missingFields.join(', ')} fehlt). Bitte trage die Adresse über "Bearbeiten" nach.`)
-        }
-
         const orderConfig = orderConfigMap?.[order.id]
-        const destinationCountry = toIso3(order.shippingCountry)
-        const isDomestic = destinationCountry === 'DEU'
-
-        let productCode = orderConfig?.productCode || (isDomestic ? (domesticZone.productCode || 'V01PAK') : 'V53WPAK')
-        // Normalize legacy V06PAK to V53WPAK (DHL Parcel DE Shipping API v2 product code for DHL Paket International)
-        if (productCode === 'V06PAK') {
-          productCode = 'V53WPAK'
-        }
-
-        // Safety Guard: If shipping internationally, NEVER use domestic-only products (V01PAK, V62WP, V62KP)
-        if (!isDomestic && ['V01PAK', 'V62WP', 'V62KP'].includes(productCode)) {
-          // Re-route to an appropriate international product configured by user
-          const preferredInt = config.products?.find(p => ['V66WPI', 'V53WPAK', 'V55PAK', 'V06PAK'].includes(p.productCode) && p.billingNumber)
-            ?? config.zones?.find(z => ['V66WPI', 'V53WPAK', 'V55PAK', 'V06PAK'].includes(z.productCode) && z.billingNumber)
-          if (preferredInt) {
-            productCode = preferredInt.productCode === 'V06PAK' ? 'V53WPAK' : preferredInt.productCode
-          } else {
-            throw new Error(`Bestellung ${order.marketplaceOrderId ?? order.id}: Das Produkt ${productCode} (national) kann nicht für das Zielland ${order.shippingCountry} verwendet werden. Bitte hinterlege unter Integrationen → DHL ein Auslandsprodukt (z. B. DHL Europaket oder Warenpost International).`)
-          }
-        }
-
-        const initialProduct = config.products?.find(p => p.productCode === productCode || (productCode === 'V53WPAK' && p.productCode === 'V06PAK'))
-
-        // Determine if return label should be generated
-        const platformReturnSetting = config.platformReturns?.[order.marketplace]
-        let needsEnclosedReturn = false
-
-        if (orderConfig?.withReturnLabel !== undefined) {
-          needsEnclosedReturn = Boolean(orderConfig.withReturnLabel)
-        } else if (initialProduct?.returnType && initialProduct.returnType !== '' && initialProduct.returnType !== 'none') {
-          needsEnclosedReturn = true
-        } else if (platformReturnSetting === 'enclosed_with_label') {
-          needsEnclosedReturn = true
-        }
-
-        // Resolve billing number for this product code from products or zones
-        const productFromConfig = config.products?.find(p => (p.productCode === productCode || (productCode === 'V53WPAK' && p.productCode === 'V06PAK')) && p.billingNumber)
-        let zone = config.zones?.find(z => (z.productCode === productCode || (productCode === 'V53WPAK' && (z.productCode === 'V06PAK' || z.id === 'eu' || z.id === 'international'))) && z.billingNumber)
-        if (!zone && productFromConfig?.billingNumber) {
-          zone = {
-            id: productCode,
-            name: productFromConfig.name,
-            billingNumber: productFromConfig.billingNumber,
-            returnBillingNumber: productFromConfig.returnBillingNumber || '',
-            productCode: productFromConfig.productCode === 'V06PAK' ? 'V53WPAK' : productFromConfig.productCode,
-            description: ''
-          }
-        }
-        if (!zone) {
-          if (productCode === 'V66WPI') {
-            zone = config.zones?.find(z => (z.id === 'warenpost_international' || z.productCode === 'V66WPI') && z.billingNumber)
-              ?? (config.products?.find(p => p.productCode === 'V66WPI' && p.billingNumber) ? {
-                  id: 'warenpost_international',
-                  name: 'Warenpost International',
-                  billingNumber: config.products.find(p => p.productCode === 'V66WPI' && p.billingNumber)!.billingNumber!,
-                  returnBillingNumber: config.products.find(p => p.productCode === 'V66WPI' && p.billingNumber)!.returnBillingNumber || '',
-                  productCode: 'V66WPI',
-                  description: ''
-                } : undefined)
-          } else if (['V62WP', 'V62KP'].includes(productCode)) {
-            zone = config.zones?.find(z => z.id === 'warenpost' && z.billingNumber)
-              ?? (config.products?.find(p => ['V62WP', 'V62KP'].includes(p.productCode) && p.billingNumber) ? {
-                  id: 'warenpost',
-                  name: 'Warenpost / Kleinpaket',
-                  billingNumber: config.products.find(p => ['V62WP', 'V62KP'].includes(p.productCode) && p.billingNumber)!.billingNumber!,
-                  returnBillingNumber: '',
-                  productCode,
-                  description: ''
-                } : undefined)
-          }
-        }
-        if (!zone) {
-          throw new Error(`Für das Produkt ${productCode} ist keine Abrechnungsnummer unter Integrationen -> DHL hinterlegt. Bitte trage die Abrechnungsnummer unter Integrationen -> DHL ein.`)
-        }
-
-        const billingNum = zone.billingNumber.replace(/\s/g, '')
-        if (billingNum.length !== 14) {
-          throw new Error(`Die Abrechnungsnummer für das ausgewählte Produkt ${productCode} muss exakt 14 Zeichen haben, aktuell: ${billingNum.length} Zeichen.`)
-        }
-
-        // Automatically correct productCode based on the procedure ID (Verfahrens-ID) in the billing number
-        let resolvedProductCode = productCode
-        const verfahrensId = billingNum.slice(10, 12)
-        const verfahrensMap: Record<string, string> = {
-          '01': 'V01PAK',      // DHL Paket (National)
-          '55': 'V55PAK',      // DHL Paket Connect
-          '54': 'V54EPAK',     // DHL Europäisches Paket
-          '66': 'V66WPI',      // Warenpost International
-        }
-        if (verfahrensId === '53') {
-          // Procedure 53 in DHL Parcel DE Shipping API v2 is V53WPAK (DHL Paket International)
-          resolvedProductCode = 'V53WPAK'
-        } else if (verfahrensId === '62') {
-          if (productCode !== 'V62WP' && productCode !== 'V62KP') {
-            resolvedProductCode = 'V62WP'
-          }
-        } else if (verfahrensMap[verfahrensId]) {
-          resolvedProductCode = verfahrensMap[verfahrensId]
-        }
-
-        // Final sanity check for domestic vs international
-        if (!isDomestic && ['V01PAK', 'V62WP', 'V62KP'].includes(resolvedProductCode)) {
-          throw new Error(`Bestellung ${order.marketplaceOrderId ?? order.id}: Das Produkt ${resolvedProductCode} ist nur für innerdeutsche Sendungen zulässig und kann nicht nach ${order.shippingCountry} versendet werden.`)
-        }
-
-        // Resolve return billing number if return label is requested
-        let resolvedReturnBillingNum: string | undefined = undefined
-        if (needsEnclosedReturn) {
-          // 1. Check current zone's return billing number
-          if (zone.returnBillingNumber && zone.returnBillingNumber.replace(/\s/g, '').length === 14) {
-            resolvedReturnBillingNum = zone.returnBillingNumber.replace(/\s/g, '')
-          }
-
-          // 2. If destination is DEU (national return):
-          const consigneeCountry = toIso3(order.shippingCountry)
-          if (!resolvedReturnBillingNum && consigneeCountry === 'DEU') {
-            const retZone = config.zones?.find(z => {
-              const num = (z.returnBillingNumber || (z.productCode === 'V07PAK' ? z.billingNumber : '')).replace(/\s/g, '')
-              return num.length === 14 && (num.slice(10, 12) === '07' || z.id === 'domestic')
-            })
-            if (retZone) {
-              const candidate = (retZone.returnBillingNumber || (retZone.productCode === 'V07PAK' ? retZone.billingNumber : '')).replace(/\s/g, '')
-              if (candidate.length === 14) resolvedReturnBillingNum = candidate
-            }
-            if (!resolvedReturnBillingNum && domesticZone.returnBillingNumber) {
-              const domRet = domesticZone.returnBillingNumber.replace(/\s/g, '')
-              if (domRet.length === 14) resolvedReturnBillingNum = domRet
-            }
-          }
-
-          // 3. If destination is international / EU:
-          if (!resolvedReturnBillingNum && consigneeCountry !== 'DEU') {
-            // First check if matching product in config.products has returnBillingNumber
-            const prodMatch = config.products?.find(p => p.productCode === resolvedProductCode && p.returnBillingNumber?.trim())
-            if (prodMatch?.returnBillingNumber && prodMatch.returnBillingNumber.replace(/\s/g, '').length === 14) {
-              resolvedReturnBillingNum = prodMatch.returnBillingNumber.replace(/\s/g, '')
-            }
-
-            // Next check if any international zone has a returnBillingNumber
-            if (!resolvedReturnBillingNum) {
-              const intZone = config.zones?.find(z => {
-                const num = (z.returnBillingNumber || (['V53WPAK', 'V06PAK', 'V66WPI'].includes(z.productCode) ? z.billingNumber : '')).replace(/\s/g, '')
-                return num.length === 14 && (num.slice(10, 12) === '53' || z.id === 'eu' || z.id === 'international' || z.id === 'warenpost_international')
-              })
-              if (intZone) {
-                const candidate = (intZone.returnBillingNumber || intZone.billingNumber).replace(/\s/g, '')
-                if (candidate.length === 14) resolvedReturnBillingNum = candidate
-              }
-            }
-
-            // Fallback to any configured product with valid 14-digit returnBillingNumber
-            if (!resolvedReturnBillingNum) {
-              const anyRetProd = config.products?.find(p => p.returnBillingNumber?.replace(/\s/g, '').length === 14)
-              if (anyRetProd?.returnBillingNumber) {
-                resolvedReturnBillingNum = anyRetProd.returnBillingNumber.replace(/\s/g, '')
-              }
-            }
-          }
-
-          if (!resolvedReturnBillingNum) {
-            throw new Error(`Retouren-Abrechnungsnummer für Produkt ${resolvedProductCode} (${order.marketplace}) fehlt. Bitte trage unter Integrationen -> DHL eine Retouren-Abrechnungsnummer ein.`)
-          }
-        }
-
-        // Always false to keep return label separate from the outbound label
-        const useCombine = false
-
-        // Get weight from map, fallback to order.totalWeight, fallback to product-specific default weight, fallback to defaultWeight
-        let resolvedWeight = orderConfig?.weight
-        if (resolvedWeight === undefined || resolvedWeight === null) {
-          if (order.totalWeight && Number(order.totalWeight) > 0) {
-            resolvedWeight = Number(order.totalWeight)
-          } else {
-            if (resolvedProductCode === 'V62WP') {
-              resolvedWeight = config.defaultWeightWarenpost ?? 0.2
-            } else if (resolvedProductCode === 'V66WPI') {
-              resolvedWeight = config.defaultWeightWarenpostInternational ?? 0.2
-            } else if (resolvedProductCode === 'V62KP') {
-              resolvedWeight = config.defaultWeightKleinpaket ?? 0.5
-            } else {
-              resolvedWeight = config.defaultWeight ?? 1
-            }
-          }
-        }
-
-        // Normalize postal code according to UPU guidelines for destination country
-        const upperCountry = toIso3(order.shippingCountry)
-        const resolvedZip = normalizePostalCode(order.shippingZip, upperCountry)
-
-        const matchingProduct = config.products?.find(p => p.productCode === resolvedProductCode) || config.products?.find(p => p.productCode === productCode)
-        const additionalServices = matchingProduct?.additionalServices || []
-
-        const dhlServices: any = {}
-        
-        if (additionalServices.includes('Premiumversand')) {
-          dhlServices.premium = true
-        }
-        if (additionalServices.includes('Retoure sofort')) {
-          dhlServices.endorsement = 'IMMEDIATE'
-        }
-        if (additionalServices.includes('Alterssichtprüfung')) {
-          dhlServices.visualCheckOfAge = { type: 'A18' }
-        }
-        if (additionalServices.includes('Versandbestätigung') && order.buyerEmail) {
-          dhlServices.notification = { email: order.buyerEmail }
-        }
-        if (additionalServices.includes('GoGreen')) {
-          dhlServices.goGreen = { active: true }
-        }
-
-        const passEmail = additionalServices.includes('Paketankündigung')
-
-        const shipperIso3 = toIso3(company.warehouseCountry || company.country) || 'DEU'
-        const shipperZip = normalizePostalCode(company.warehouseZip || company.zip || '53113', shipperIso3)
-
-        const shipmentPayload: any = {
-          profile: 'STANDARD_GRUPPENPROFIL',
-          combinedPrinting: useCombine,
-          shipments: [{
-            product: resolvedProductCode,
-            billingNumber: billingNum,
-            refNo: (() => {
-              const raw = order.marketplaceOrderId ?? order.id.replace(/-/g, '')
-              if (raw.length >= 8 && raw.length <= 35) return raw
-              return raw.replace(/-/g, '').slice(0, 35).padEnd(8, '0')
-            })(),
-            shipper: {
-              name1: (company.name || 'Absender').slice(0, 50),
-              addressStreet: splitStreet(company.warehouseStreet || company.street || '').street || 'Hauptstraße',
-              addressHouse: splitStreet(company.warehouseStreet || company.street || '').houseNo === '.' 
-                ? '1' 
-                : (splitStreet(company.warehouseStreet || company.street || '').houseNo || '1'),
-              postalCode: shipperZip,
-              city: company.warehouseCity || company.city || 'Bonn',
-              country: shipperIso3,
-            },
-            consignee: {
-              name1: (order.shippingCompany || order.shippingName || 'Empfänger').slice(0, 50),
-              ...(order.shippingCompany && order.shippingName ? { name2: order.shippingName.slice(0, 50) } : {}),
-              ...(order.shippingAddressAddition ? { additionalAddressInformation1: order.shippingAddressAddition.slice(0, 50) } : {}),
-              addressStreet: consigneeStreet,
-              addressHouse: consigneeHouseNo,
-              postalCode: resolvedZip,
-              city: order.shippingCity ?? '',
-              country: toIso3(order.shippingCountry),
-              ...(passEmail && order.buyerEmail ? { email: order.buyerEmail, contact: { email: order.buyerEmail } } : {}),
-            },
-            details: {
-              weight: { uom: 'kg', value: resolvedWeight },
-            },
-            ...(Object.keys(dhlServices).length > 0 ? { services: dhlServices } : {})
-          }],
-        }
-
-        // Add return label if requested and billing number is present
-        if (needsEnclosedReturn && resolvedReturnBillingNum) {
-          shipmentPayload.shipments[0].services = {
-            ...shipmentPayload.shipments[0].services,
-            dhlRetoure: {
-              billingNumber: resolvedReturnBillingNum,
-              returnAddress: shipmentPayload.shipments[0].shipper
-            }
-          }
-        }
-        
-        // --- CUSTOMS LOGIC FOR NON-EU COUNTRIES (e.g., CH, NO, GB, US) ---
-        const euIso3 = ['AUT', 'BEL', 'BGR', 'HRV', 'CYP', 'CZE', 'DNK', 'EST', 'FIN', 'FRA', 'DEU', 'GRC', 'HUN', 'IRL', 'ITA', 'LVA', 'LTU', 'LUX', 'MLT', 'NLD', 'POL', 'PRT', 'ROU', 'SVK', 'SVN', 'ESP', 'SWE', 'MCO']
-        const destinationIso3 = toIso3(order.shippingCountry)
-        const isNonEu = !euIso3.includes(destinationIso3)
-
-        if (isNonEu) {
-          const allDbItems = await db.select({
-            orderItem: orderItems,
-            product: products
-          }).from(orderItems)
-          .leftJoin(products, and(eq(orderItems.sku, products.sku), eq(products.companyId, auth.activeCompanyId)))
-          .where(eq(orderItems.orderId, order.id))
-
-          const physicalItems = allDbItems.filter((row) => {
-            const upperSku = (row.orderItem.sku || '').trim().toUpperCase()
-            return upperSku !== 'SHIPPING' && upperSku !== 'DISCOUNT'
-          })
-          const items = physicalItems.length > 0 ? physicalItems : allDbItems
-
-          const customsCurrency = (order.currency || 'EUR').toUpperCase().slice(0, 3)
-          const totalOrderItemsCount = items.reduce((sum, row) => sum + Math.max(1, Math.round(Number(row.orderItem.quantity) || 1)), 0)
-
-          const customsItems = items.length > 0
-            ? items.map((row) => {
-                const rawPrice = Number(row.orderItem.unitPrice)
-                const unitPrice = !isNaN(rawPrice) && rawPrice > 0 
-                  ? rawPrice 
-                  : (Number(order.totalAmount) > 0 ? Number(order.totalAmount) / Math.max(1, totalOrderItemsCount) : 1)
-
-                const singleItemWeight = row.product?.weight && Number(row.product.weight) > 0
-                  ? Number(row.product.weight)
-                  : Math.max(0.01, Math.round((resolvedWeight / Math.max(1, totalOrderItemsCount)) * 1000) / 1000)
-
-                const rawOrigin = row.product?.countryOfOrigin || company.warehouseCountry || company.country || 'DE'
-                const originIso3 = toIso3(rawOrigin) || 'DEU'
-
-                const rawHs = (row.product?.hsCode || '').replace(/\D/g, '')
-                const validHs = rawHs.length >= 6 && rawHs.length <= 11 ? rawHs : undefined
-
-                return {
-                  itemDescription: (row.product?.title ?? row.orderItem.title ?? 'Goods').trim().slice(0, 50) || 'Goods',
-                  countryOfOrigin: originIso3,
-                  ...(validHs ? { hsCode: validHs } : {}),
-                  itemValue: {
-                    currency: customsCurrency,
-                    value: Math.max(0.01, Number(unitPrice.toFixed(2)))
-                  },
-                  itemWeight: {
-                    uom: 'kg',
-                    value: Math.max(0.001, Number(singleItemWeight.toFixed(3)))
-                  },
-                  packagedQuantity: Math.max(1, Math.round(Number(row.orderItem.quantity) || 1))
-                }
-              })
-            : [{
-                itemDescription: 'Goods',
-                countryOfOrigin: shipperIso3 || 'DEU',
-                itemValue: {
-                  currency: customsCurrency,
-                  value: Math.max(0.01, Number((Number(order.totalAmount) || 1).toFixed(2)))
-                },
-                itemWeight: {
-                  uom: 'kg',
-                  value: Math.max(0.001, Number(resolvedWeight.toFixed(3)))
-                },
-                packagedQuantity: 1
-              }]
-
-          shipmentPayload.shipments[0].customs = {
-            exportType: 'COMMERCIAL_GOODS',
-            postalCharges: { currency: customsCurrency, value: 0 },
-            items: customsItems
-          }
-        }
-
-        console.log(`[DHL] Sending shipment for order ${order.id}:`, JSON.stringify(shipmentPayload, null, 2))
-
-        const queryString = '?labelFormat=PDF'
-        const response = await fetch(`${baseUrl}/orders${queryString}`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Basic ${basicAuth}`,
-            'dhl-api-key': apiKey,
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: JSON.stringify(shipmentPayload),
+        const planRes = await prepareDhlShipmentPlan({
+          companyId: auth.activeCompanyId,
+          order,
+          company,
+          config,
+          domesticZone,
+          explicitProductInput: orderConfig?.productCode,
+          explicitWeightKg: orderConfig?.weight,
+          explicitWithReturnLabel: orderConfig?.withReturnLabel,
         })
-
-        const responseText = await response.text()
-        console.log(`[DHL] Response ${response.status}:`, responseText)
-
-        if (!response.ok) {
-          if (response.status === 401 || response.status === 403) {
-            return { success: false, error: `Bestellung ${order.marketplaceOrderId ?? order.id}: DHL-Authentifizierung fehlgeschlagen. Bitte überprüfe deine DHL-Zugangsdaten (Benutzername, Passwort und API-Key) unter Integrationen > DHL.` }
-          }
-          let apiMsg = responseText
-          try {
-            const parsed = JSON.parse(responseText)
-            let rawMsg = parsed?.items?.[0]?.validationMessages?.map((v: any) => v.validationMessage).join('; ')
-              ?? parsed?.items?.[0]?.message
-              ?? parsed?.detail
-              ?? parsed?.title
-              ?? responseText
-
-            if (rawMsg) {
-              rawMsg = rawMsg
-                .replace(/consignee\.addressHouse/g, 'Hausnummer der Lieferadresse')
-                .replace(/consignee\.addressStreet/g, 'Straße der Lieferadresse')
-                .replace(/consignee\.postalCode/g, 'Postleitzahl (PLZ) der Lieferadresse')
-                .replace(/consignee\.city/g, 'Ort/Stadt der Lieferadresse')
-                .replace(/consignee\.name1/g, 'Name der Lieferadresse')
-                .replace(/delivery\.destinationAddress\.postcode/g, 'Postleitzahl (PLZ)')
-                .replace(/delivery\.destinationAddress\.city/g, 'Ort/Stadt')
-            }
-            apiMsg = rawMsg
-          } catch {/* not JSON */}
-          return { success: false, error: `Bestellung ${order.marketplaceOrderId ?? order.id}: HTTP ${response.status} – ${apiMsg}` }
+        if (!planRes.ok) {
+          return { success: false, error: planRes.error }
         }
 
-        let data: any
-        try {
-          data = JSON.parse(responseText)
-        } catch {
-          return { success: false, error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Ungültige API-Antwort` }
+        const createRes = await createDhlLabelForOrder({
+          companyId: auth.activeCompanyId,
+          order,
+          plan: planRes.plan,
+          baseUrl,
+          basicAuth,
+          apiKey,
+          setShippingStatusAndWeight: false,
+        })
+        if (!createRes.ok) {
+          return { success: false, error: createRes.error }
         }
 
-        const shipment = data.items?.[0]
-        if (!shipment) {
-          return { success: false, error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Kein Sendungsobjekt in Antwort` }
-        }
-
-        const trackingNumber = shipment.shipmentTrackingNumber || shipment.shipmentNumber || shipment.shipmentNo || shipment.barcode || ''
-        const returnTrackingNumber = shipment.returnShipmentTrackingNumber || shipment.returnShipmentNo || shipment.returnBarcode || ''
-
-        if (!trackingNumber) {
-          const availableKeys = Object.keys(shipment).join(', ')
-          throw new Error(`Sendungsnummer fehlt in DHL-Antwort (Verfügbare Felder: ${availableKeys})`)
-        }
-
-        // DHL returns either a URL or raw base64 PDF data
-        const labelUrl = shipment.label?.url ?? (shipment.label?.b64 ? `data:application/pdf;base64,${shipment.label.b64}` : '')
-        const returnLabelUrl = shipment.returnLabel?.url ?? (shipment.returnLabel?.b64 ? `data:application/pdf;base64,${shipment.returnLabel.b64}` : '')
-
-        await db
-          .update(orders)
-          .set({ 
-            status: 'shipped', 
-            trackingNumber, 
-            labelUrl, 
-            returnTrackingNumber,
-            returnLabelUrl,
-            carrier: 'dhl',
-            marketplaceConfirmationStatus: order.marketplace === 'manual' ? 'not_applicable' : 'pending',
-            updatedAt: new Date() 
-          })
-          .where(eq(orders.id, order.id))
-
+        const { trackingNumber, returnTrackingNumber, labelUrl, returnLabelUrl } = createRes.data
         const isReplacementLabel = order.status === 'shipped'
 
         if (!isReplacementLabel || !order.invoiceId) {

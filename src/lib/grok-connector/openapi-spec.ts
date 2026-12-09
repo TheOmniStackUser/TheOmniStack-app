@@ -588,10 +588,24 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
           },
         },
       },
+      '/api/connector/grok/shipping/dhl-products': {
+        get: {
+          summary: 'List Available DHL Shipping Products',
+          description: 'Lists configured DHL Parcel DE Shipping v2 products, billing numbers (Abrechnungsnummern), Beilegeretoure status, and valid products for an optional orderId or destination ISO country code.',
+          operationId: 'listDhlProducts',
+          parameters: [
+            { name: 'orderId', in: 'query', required: false, schema: { type: 'string' }, description: 'Order UUID or marketplace order ID to inspect destination country and compatible DHL products' },
+            { name: 'country', in: 'query', required: false, schema: { type: 'string' }, description: 'ISO 2-letter or 3-letter destination country code (e.g. DE, FR, AT, US)' },
+          ],
+          responses: {
+            '200': { content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardSuccessResponse' } } } },
+          },
+        },
+      },
       '/api/connector/grok/orders/{id}/shipping-label': {
         post: {
           summary: 'Create Shipping Label & Auto-Confirm Marketplace',
-          description: 'Creates a shipping label with Hermes, DHL, or DPD, assigns tracking number, and automatically confirms the shipment with the tracking number on the marketplace. Idempotent by default: If the order already has a tracking number or label URL, returns the existing label immediately without duplicate carrier charges. Set replaceExisting: true to void/replace an existing label and re-issue a new label with given/resolved parcelClass and weight, re-issuing return labels for About You and pushing new tracking to marketplaces. Set dryRun: true to preview resolution without creating carrier charges.',
+          description: 'Creates a shipping label with Hermes or DHL Parcel DE Shipping v2 (or fallback carrier), assigns tracking number, returns PDF URL/base64, and automatically confirms the shipment with the tracking number on the marketplace. Idempotent by default: if the order already has a tracking number or label URL, returns the existing label immediately without duplicate carrier charges. Set replaceExisting: true to void/replace an existing label and re-issue a new label. Set dryRun: true to preview resolution without creating carrier charges.',
           operationId: 'generateShippingLabel',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
           requestBody: {
@@ -602,9 +616,11 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
                   properties: {
                     carrier: { type: 'string', enum: ['dhl', 'hermes', 'dpd'] },
                     parcelClass: { type: 'string', description: 'Hermes parcel class (XS, S, M, L, XL). Defaults to XS, or S if footwear is detected in order items.' },
+                    dhlProduct: { type: 'string', enum: ['V01PAK', 'V01PRIO', 'V62WP', 'V62KP', 'V66WPI', 'V53WPAK', 'V54EPAK', 'V55PAK'], description: 'DHL product code (when carrier is dhl or omitted with dhlProduct). Domestic DE: V01PAK, V01PRIO, V62WP, V62KP. International: V53WPAK, V66WPI, V54EPAK, V55PAK. Aliases like dhl_paket, warenpost, warenpost_international are also accepted.' },
+                    withReturnLabel: { type: 'boolean', description: 'DHL only: whether to include a DHL Beilegeretoure (return label) if configured (overrides integration default).' },
                     weightKg: { type: 'number' },
                     replaceExisting: { type: 'boolean', description: 'Void and re-issue label if one already exists, updating marketplace tracking (default: false)' },
-                    dryRun: { type: 'boolean', description: 'Validate addresses and resolve carrier, parcel class, and weight without creating carrier charges' },
+                    dryRun: { type: 'boolean', description: 'Validate addresses and resolve carrier, DHL product/parcel class, and weight without creating carrier charges' },
                   },
                 },
               },
@@ -618,7 +634,7 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
       '/api/connector/grok/orders/{id}/shipping-label/void': {
         post: {
           summary: 'Void Shipping Label',
-          description: 'Voids an existing carrier shipping label, clears tracking number and label PDF URLs, and resets shipping status to in_preparation. For Hermes, unscanned labels expire automatically without carrier charges.',
+          description: 'Voids an existing carrier shipping label (Hermes or DHL best-effort cancel), clears tracking number and label PDF URLs, and resets shipping status to in_preparation.',
           operationId: 'voidShippingLabel',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
           responses: {
@@ -652,7 +668,7 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
       '/api/connector/grok/orders/shipping-labels/batch': {
         post: {
           summary: 'Batch Merged Shipping Labels PDF',
-          description: 'Generate or merge shipping labels (outbound and return) for multiple orders into a single printable batch PDF (Versandlabels_Sammel). Automatically generates missing labels with the resolved or provided parcel class. If format=pdf or Accept: application/pdf is specified, streams the binary PDF directly.',
+          description: 'Generate or merge shipping labels (outbound and return) for multiple orders into a single printable batch PDF (Versandlabels_Sammel). Automatically generates missing labels with the resolved or provided Hermes parcel class or DHL product. If format=pdf or Accept: application/pdf is specified, streams the binary PDF directly.',
           operationId: 'generateBatchShippingLabels',
           requestBody: {
             required: true,
@@ -665,6 +681,8 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
                     orderIds: { type: 'array', items: { type: 'string' } },
                     carrier: { type: 'string', enum: ['hermes', 'dhl', 'dpd'] },
                     parcelClass: { type: 'string', description: 'Hermes parcel class (XS, S, M, L, XL)' },
+                    dhlProduct: { type: 'string', enum: ['V01PAK', 'V01PRIO', 'V62WP', 'V62KP', 'V66WPI', 'V53WPAK', 'V54EPAK', 'V55PAK'], description: 'DHL product code when carrier is dhl (or omitted with dhlProduct)' },
+                    withReturnLabel: { type: 'boolean', description: 'DHL only: whether to include Beilegeretoure' },
                     weightKg: { type: 'number' },
                     replaceExisting: { type: 'boolean' },
                   },

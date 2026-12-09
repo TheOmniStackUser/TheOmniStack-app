@@ -47,6 +47,7 @@ const SAMPLE_PAYLOADS: Record<string, any> = {
   generate_bulk_delivery_notes: { orderIds: ['ORDER_ID_1', 'ORDER_ID_2'] },
   generate_bulk_shipping_labels: { orderIds: ['ORDER_ID_1', 'ORDER_ID_2'] },
   generate_order_invoice: { orderId: 'REPLACE_WITH_ORDER_ID', customText: 'Thank you for your business!' },
+  list_dhl_products: { country: 'FR' },
   generate_shipping_label: { orderId: 'REPLACE_WITH_ORDER_ID', carrier: 'hermes', parcelClass: 'S' },
   confirm_order_shipment: { orderId: 'REPLACE_WITH_ORDER_ID', carrier: 'HERMES' },
   retry_pending_shipment_confirmations: { limit: 50 },
@@ -152,7 +153,7 @@ Your capabilities include:
 3. WAREHOUSE, INVENTORY (WAWI) & MAPPINGS: Listing products, checking inventory, adjusting warehouse stock, triggering marketplace listing imports (About You, Limango, Otto, Amazon, Shopify, etc.) and checking import job status/results, listing unmapped marketplace listings (Otto, Amazon, Shopify, Mirakl, eBay), blocking/unblocking unmapped listings, creating central products directly from unmapped listings, mapping listings to central products, running automated batch mapping via SKU/EAN, and managing product mappings.
 4. PRICING & MULTI-CHANNEL PROMOTIONS: Managing regular prices and reduced promotional prices, performing bulk price updates with dry-run validation, inspecting channel pricing rules (Shopify, OTTO, About You, Amazon, Kaufland, Decathlon, Limango, Secret Sales, etc.), triggering multi-channel or channel-filtered price/inventory synchronizations, and tracking push job status.
 5. RETURNS MANAGEMENT: Scanning incoming returns, inspecting item condition (new, used, damaged, defect), correcting unrefunded returns with audit trail, and executing automated refunds through marketplace channels (returning refunded amount in EUR).
-6. LOGISTICS & CARRIERS: Generating shipping labels for DHL, Hermes, and DPD, and retrieving live tracking numbers.
+6. LOGISTICS & CARRIERS: Discovering configured DHL shipping products & valid codes by destination country (list_dhl_products), generating shipping labels for DHL Parcel DE Shipping v2 (with dhlProduct selection such as V01PAK/V62WP/V62KP/V53WPAK/V66WPI and optional withReturnLabel Beilegeretoure), Hermes (with parcel class resolution), and DPD, voiding labels, and retrieving live tracking numbers.
 7. REAL-TIME INTELLIGENCE: Providing instant analytics on sales revenue, pending fulfillment counts, return rates, and low-stock alerts.
 
 Operating Guidelines:
