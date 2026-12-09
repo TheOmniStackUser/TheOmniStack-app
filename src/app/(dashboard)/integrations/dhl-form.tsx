@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useActionState, useMemo } from 'react'
+import { useState, useActionState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { saveDhlIntegrationAction, testDhlConnectionAction } from '@/app/actions/integrations'
 import { Settings, Globe, Package, RefreshCw, CheckCircle2, AlertCircle, Plus, Trash2, Edit2, Loader2, Sparkles, ExternalLink } from 'lucide-react'
 
@@ -279,6 +280,91 @@ export function DhlIntegrationForm({
   const [editingBillingNumberId, setEditingBillingNumberId] = useState<string | null>(null)
   const [tempBillingNumber, setTempBillingNumber] = useState('')
   const [activeServiceDropdownId, setActiveServiceDropdownId] = useState<string | null>(null)
+  const [serviceDropdownPos, setServiceDropdownPos] = useState<{
+    top?: number
+    bottom?: number
+    left: number
+    maxHeight: number
+  } | null>(null)
+  const serviceDropdownAnchorRef = useRef<HTMLButtonElement | null>(null)
+
+  const computeServiceDropdownPosition = useCallback((anchor: HTMLElement) => {
+    const rect = anchor.getBoundingClientRect()
+    const menuWidth = 224 // w-56
+    const maxDropdownHeight = 240 // max-h-60
+    const gap = 6
+    const viewportPadding = 12
+
+    // Prefer left-aligned with trigger; align right edge if overflowing viewport right
+    let left = rect.left
+    if (left + menuWidth > window.innerWidth - viewportPadding) {
+      left = rect.right - menuWidth
+    }
+    left = Math.max(viewportPadding, Math.min(left, window.innerWidth - menuWidth - viewportPadding))
+
+    // Prefer opening below; flip upward if insufficient space below and more room above
+    const spaceBelow = window.innerHeight - rect.bottom - gap - viewportPadding
+    const spaceAbove = rect.top - gap - viewportPadding
+
+    if (spaceBelow < Math.min(maxDropdownHeight, 180) && spaceAbove > spaceBelow) {
+      return {
+        bottom: window.innerHeight - rect.top + gap,
+        left,
+        maxHeight: Math.min(maxDropdownHeight, Math.max(120, spaceAbove)),
+      }
+    }
+
+    return {
+      top: rect.bottom + gap,
+      left,
+      maxHeight: Math.min(maxDropdownHeight, Math.max(120, spaceBelow)),
+    }
+  }, [])
+
+  const closeServiceDropdown = useCallback((restoreFocus = false) => {
+    const anchor = serviceDropdownAnchorRef.current
+    setActiveServiceDropdownId(null)
+    setServiceDropdownPos(null)
+    serviceDropdownAnchorRef.current = null
+    if (restoreFocus && anchor) {
+      anchor.focus()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!activeServiceDropdownId) return
+
+    const updatePosition = () => {
+      const anchor = serviceDropdownAnchorRef.current
+      if (!anchor || !anchor.isConnected) {
+        closeServiceDropdown()
+        return
+      }
+      const rect = anchor.getBoundingClientRect()
+      if (rect.width === 0 && rect.height === 0) {
+        closeServiceDropdown()
+        return
+      }
+      setServiceDropdownPos(computeServiceDropdownPosition(anchor))
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeServiceDropdown(true)
+      }
+    }
+
+    window.addEventListener('scroll', updatePosition, true)
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true)
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [activeServiceDropdownId, computeServiceDropdownPosition, closeServiceDropdown])
   
   // Custom dialog state (never use browser alert/confirm)
   const [modalAlert, setModalAlert] = useState<{ title: string; message: string; actionText?: string; onAction?: () => void } | null>(null)
@@ -927,51 +1013,30 @@ export function DhlIntegrationForm({
                                 </span>
                               ))}
 
-                              {/* Plus button dropdown */}
-                              <div className="relative">
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveServiceDropdownId(activeServiceDropdownId === product.id ? null : product.id)}
-                                  className="w-6 h-6 rounded-lg border border-dashed border-slate-300 text-slate-500 hover:border-yellow-500 hover:text-yellow-700 flex items-center justify-center text-sm font-medium transition-colors cursor-pointer"
-                                  title="Zusatzleistung hinzufügen"
-                                >
-                                  +
-                                </button>
-
-                                {activeServiceDropdownId === product.id && (
-                                  <>
-                                    <div
-                                      className="fixed inset-0 z-20"
-                                      onClick={() => setActiveServiceDropdownId(null)}
-                                    />
-                                    <div className="absolute left-0 top-7 z-30 bg-white border border-gray-200 rounded-xl shadow-xl p-1.5 w-52 max-h-60 overflow-y-auto">
-                                      <p className="px-3 py-1 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                                        Zusatzleistung wählen
-                                      </p>
-                                      {DHL_SERVICES.filter(s => !product.additionalServices.includes(s)).map(svc => (
-                                        <button
-                                          key={svc}
-                                          type="button"
-                                          onClick={() => {
-                                            updateProduct(product.id, {
-                                              additionalServices: [...product.additionalServices, svc]
-                                            })
-                                            setActiveServiceDropdownId(null)
-                                          }}
-                                          className="block w-full text-left px-3 py-1.5 text-xs text-slate-800 hover:bg-yellow-50 hover:text-yellow-900 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                          + {svc}
-                                        </button>
-                                      ))}
-                                      {DHL_SERVICES.filter(s => !product.additionalServices.includes(s)).length === 0 && (
-                                        <div className="px-3 py-2 text-xs text-slate-400 italic">
-                                          Alle Leistungen ausgewählt
-                                        </div>
-                                      )}
-                                    </div>
-                                  </>
-                                )}
-                              </div>
+                              {/* Plus button dropdown trigger */}
+                              <button
+                                type="button"
+                                aria-haspopup="menu"
+                                aria-expanded={activeServiceDropdownId === product.id}
+                                aria-label="Zusatzleistung hinzufügen"
+                                onClick={(e) => {
+                                  if (activeServiceDropdownId === product.id) {
+                                    closeServiceDropdown()
+                                  } else {
+                                    serviceDropdownAnchorRef.current = e.currentTarget
+                                    setServiceDropdownPos(computeServiceDropdownPosition(e.currentTarget))
+                                    setActiveServiceDropdownId(product.id)
+                                  }
+                                }}
+                                className={`w-6 h-6 rounded-lg border border-dashed flex items-center justify-center text-sm font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 ${
+                                  activeServiceDropdownId === product.id
+                                    ? 'border-yellow-500 bg-yellow-50 text-yellow-800'
+                                    : 'border-slate-300 text-slate-500 hover:border-yellow-500 hover:text-yellow-700'
+                                }`}
+                                title="Zusatzleistung hinzufügen"
+                              >
+                                +
+                              </button>
                             </div>
                           </td>
 
@@ -1224,6 +1289,59 @@ export function DhlIntegrationForm({
           </div>
         </div>
       )}
+      {/* ── Portaled Dropdown: Zusatzleistungen (escapes table overflow clipping) ── */}
+      {activeTab === 'products' && activeServiceDropdownId && serviceDropdownPos && typeof document !== 'undefined' && (() => {
+        const activeProduct = products.find(p => p.id === activeServiceDropdownId)
+        if (!activeProduct) return null
+        const availableServices = DHL_SERVICES.filter(s => !activeProduct.additionalServices.includes(s))
+
+        return createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => closeServiceDropdown()}
+            />
+            <div
+              role="menu"
+              aria-label="Zusatzleistung wählen"
+              style={{
+                position: 'fixed',
+                left: `${serviceDropdownPos.left}px`,
+                ...(serviceDropdownPos.top !== undefined ? { top: `${serviceDropdownPos.top}px` } : {}),
+                ...(serviceDropdownPos.bottom !== undefined ? { bottom: `${serviceDropdownPos.bottom}px` } : {}),
+                maxHeight: `${serviceDropdownPos.maxHeight}px`,
+              }}
+              className="z-50 w-56 bg-white border border-gray-200 rounded-xl shadow-xl p-1.5 overflow-y-auto"
+            >
+              <p className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                Zusatzleistung wählen
+              </p>
+              {availableServices.map(svc => (
+                <button
+                  key={svc}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    updateProduct(activeProduct.id, {
+                      additionalServices: [...activeProduct.additionalServices, svc]
+                    })
+                    closeServiceDropdown()
+                  }}
+                  className="block w-full text-left px-3 py-1.5 text-xs text-slate-900 hover:bg-yellow-50 hover:text-yellow-900 rounded-lg transition-colors cursor-pointer"
+                >
+                  + {svc}
+                </button>
+              ))}
+              {availableServices.length === 0 && (
+                <div className="px-3 py-2 text-xs text-slate-500 italic">
+                  Alle Leistungen ausgewählt
+                </div>
+              )}
+            </div>
+          </>,
+          document.body
+        )
+      })()}
     </form>
   )
 }
