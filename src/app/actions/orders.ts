@@ -1739,5 +1739,336 @@ export async function markMarketplaceConfirmationsBulkAction(orderIds: string[])
   }
 }
 
+export interface CancelAndReissueInvoiceOptions {
+  mode: 'cancel_and_reissue' | 'cancel_only' | 'reissue_only'
+  reason?: string
+  taxOption?: 'standard' | 'innergemeinschaftlich' | 'eu_vat_id' | 'drittland' | 'ausfuhr' | 'reverse_charge' | 'kleinunternehmer' | 'sonstige'
+  recipientVatId?: string
+  priceMode?: 'keep_net' | 'keep_gross_as_net'
+  billingAddress?: {
+    name?: string
+    company?: string
+    addressAddition?: string
+    street?: string
+    zip?: string
+    city?: string
+    country?: string
+    email?: string
+    phone?: string
+  }
+  customText?: string
+}
+
+const TAX_EXEMPT_OPTIONS = new Set([
+  'kleinunternehmer',
+  'drittland',
+  'eu_vat_id',
+  'reverse_charge',
+  'innergemeinschaftlich',
+  'ausfuhr',
+  'sonstige',
+  'innenumsatz',
+])
+
+export async function cancelAndReissueOrderInvoiceAction(
+  orderId: string,
+  options: CancelAndReissueInvoiceOptions
+) {
+  try {
+    const auth = await requireAuth()
+    const companyId = auth.activeCompanyId
+
+    const order = await db.query.orders.findFirst({
+      where: and(
+        eq(orders.id, orderId),
+        eq(orders.companyId, companyId)
+      ),
+      with: {
+        items: {
+          orderBy: (items, { asc }) => [asc(items.position)],
+        },
+        invoice: true,
+      },
+    })
+
+    if (!order) {
+      return { error: 'Bestellung nicht gefunden.' }
+    }
+
+    const existingInvoice = order.invoice
+    const hasActiveInvoice = Boolean(
+      order.invoiceId && existingInvoice && existingInvoice.status !== 'cancelled'
+    )
+
+    if (options.mode === 'cancel_only' && !hasActiveInvoice) {
+      return { error: 'Es ist keine aktive Rechnung zum Stornieren vorhanden.' }
+    }
+
+    if (options.mode === 'reissue_only' && hasActiveInvoice) {
+      return { error: 'Die bestehende Rechnung muss zuerst storniert werden.' }
+    }
+
+    let cancelledInvoiceNumber: string | undefined = existingInvoice?.invoiceNumber
+    let cancellationInvoiceId: string | undefined
+    let cancellationInvoiceNumber: string | undefined
+
+    // Step 1: GoBD-compliant invoice cancellation (NO refund, NO order status change)
+    if (hasActiveInvoice && order.invoiceId) {
+      const { cancelInvoiceAction } = await import('@/app/actions/invoices')
+      const cancelReason = options.reason?.trim()
+        ? `${options.reason.trim()} (Rechnungsstorno ohne Erstattung)`
+        : 'Rechnungsstorno ohne Erstattung'
+      const cancelRes = await cancelInvoiceAction(order.invoiceId, { reason: cancelReason })
+
+      if (!cancelRes?.success) {
+        return { error: 'Die bestehende Rechnung konnte nicht storniert werden.' }
+      }
+
+      cancellationInvoiceId = cancelRes.cancellationInvoiceId
+      cancellationInvoiceNumber = cancelRes.cancellationInvoiceNumber
+      cancelledInvoiceNumber = (cancelRes as any).originalInvoiceNumber || existingInvoice?.invoiceNumber
+    }
+
+    const cleanReason = options.reason?.trim() || ''
+    const todayStr = new Date().toLocaleDateString('de-DE')
+
+    // If user chose cancel-only, record note and keep order.invoiceId pointing to the cancelled invoice
+    // so background auto-invoice workers do not auto-create an unintended duplicate invoice.
+    if (options.mode === 'cancel_only') {
+      const noteEntry = `[Rechnungsstorno ohne Erstattung am ${todayStr}: RG ${cancelledInvoiceNumber || ''} -> Storno ${cancellationInvoiceNumber || ''}${cleanReason ? ` | ${cleanReason}` : ''}]`
+      const updatedNotes = order.notes ? `${order.notes}\n${noteEntry}` : noteEntry
+
+      await db
+        .update(orders)
+        .set({
+          notes: updatedNotes,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(orders.id, orderId), eq(orders.companyId, companyId)))
+
+      revalidatePath('/orders')
+      revalidatePath('/invoices')
+
+      return {
+        success: true,
+        mode: 'cancel_only' as const,
+        cancelledInvoiceNumber,
+        cancellationInvoiceId,
+        cancellationInvoiceNumber,
+        message: `Rechnung ${cancelledInvoiceNumber || ''} wurde ohne Erstattung storniert (Stornobeleg ${cancellationInvoiceNumber || ''}). Sie können jetzt eine neue Rechnung erstellen.`,
+      }
+    }
+
+    // Step 2: Reissue a new invoice for this order (without touching order status or triggering refunds)
+    const noInvoiceReason = getOrderNoInvoiceReason(order)
+    if (noInvoiceReason) {
+      return { error: noInvoiceReason }
+    }
+
+    const selectedTaxOption = options.taxOption || 'standard'
+    const isTaxExempt = TAX_EXEMPT_OPTIONS.has(selectedTaxOption)
+    const cleanVatId = options.recipientVatId
+      ? options.recipientVatId.trim().replace(/\s+/g, '').toUpperCase()
+      : ''
+    const priceMode = options.priceMode || 'keep_net'
+
+    const currentRaw = (order.rawPayload as Record<string, any>) || {}
+    const previousInvoiceIds: string[] = Array.isArray(currentRaw.previousInvoiceIds)
+      ? [...currentRaw.previousInvoiceIds]
+      : []
+    if (order.invoiceId && !previousInvoiceIds.includes(order.invoiceId)) {
+      previousInvoiceIds.push(order.invoiceId)
+    }
+
+    const existingManualBilling = currentRaw.manualBillingAddress || {}
+    const updatedManualBilling = options.billingAddress
+      ? {
+          ...existingManualBilling,
+          name: options.billingAddress.name ?? existingManualBilling.name ?? order.buyerName ?? '',
+          company: options.billingAddress.company ?? existingManualBilling.company ?? order.buyerCompany ?? '',
+          addressAddition: options.billingAddress.addressAddition ?? existingManualBilling.addressAddition ?? '',
+          street: options.billingAddress.street ?? existingManualBilling.street ?? order.shippingStreet ?? '',
+          zip: options.billingAddress.zip ?? existingManualBilling.zip ?? order.shippingZip ?? '',
+          city: options.billingAddress.city ?? existingManualBilling.city ?? order.shippingCity ?? '',
+          country: (options.billingAddress.country ?? existingManualBilling.country ?? order.shippingCountry ?? 'DE').toUpperCase(),
+          email: options.billingAddress.email ?? existingManualBilling.email ?? order.buyerEmail ?? '',
+          phone: options.billingAddress.phone ?? existingManualBilling.phone ?? order.buyerPhone ?? '',
+          vatId: cleanVatId || undefined,
+        }
+      : {
+          ...existingManualBilling,
+          ...(cleanVatId ? { vatId: cleanVatId } : {}),
+        }
+
+    const updatedRawPayload: Record<string, any> = {
+      ...currentRaw,
+      previousInvoiceIds,
+      manualTaxOverride: isTaxExempt ? true : Boolean(currentRaw.manualTaxOverride),
+      manualMetadata: {
+        ...(currentRaw.manualMetadata || {}),
+        taxOption: selectedTaxOption,
+        recipientVatId: cleanVatId || undefined,
+        customText:
+          options.customText !== undefined
+            ? options.customText.trim() || undefined
+            : currentRaw.manualMetadata?.customText,
+      },
+      manualBillingAddress: updatedManualBilling,
+    }
+
+    const { calculateGrossAnchoredTotals } = await import('@/lib/invoice-totals')
+
+    await db.transaction(async (tx) => {
+      let newSubtotal = order.subtotalAmount
+      let newTax = order.taxAmount
+      let newTotal = order.totalAmount
+
+      if (isTaxExempt && order.items.length > 0) {
+        const recalculatedItems: { quantity: number; unitPrice: number; taxRate: number }[] = []
+
+        for (const item of order.items) {
+          const oldNetUnit = parseFloat(item.unitPrice || '0')
+          const oldTaxRate = parseFloat(item.taxRate || '0')
+          const qty = parseFloat(item.quantity || '1')
+
+          const newNetUnit =
+            priceMode === 'keep_gross_as_net'
+              ? oldNetUnit * (1 + oldTaxRate)
+              : oldNetUnit
+
+          await tx
+            .update(orderItems)
+            .set({
+              unitPrice: newNetUnit.toFixed(4),
+              taxRate: '0.0000',
+            })
+            .where(and(eq(orderItems.id, item.id), eq(orderItems.companyId, companyId)))
+
+          recalculatedItems.push({
+            quantity: qty,
+            unitPrice: Number(newNetUnit.toFixed(4)),
+            taxRate: 0,
+          })
+        }
+
+        const totals = calculateGrossAnchoredTotals(recalculatedItems)
+        newSubtotal = totals.subtotalAmount.toFixed(2)
+        newTax = totals.taxAmount.toFixed(2)
+        newTotal = totals.totalAmount.toFixed(2)
+      }
+
+      const orderUpdateData: Record<string, any> = {
+        rawPayload: updatedRawPayload,
+        subtotalAmount: newSubtotal,
+        taxAmount: newTax,
+        totalAmount: newTotal,
+        updatedAt: new Date(),
+      }
+
+      if (options.billingAddress) {
+        if (options.billingAddress.name !== undefined) {
+          orderUpdateData.buyerName = options.billingAddress.name
+        }
+        if (options.billingAddress.company !== undefined) {
+          orderUpdateData.buyerCompany = options.billingAddress.company || null
+        }
+        if (options.billingAddress.email !== undefined) {
+          orderUpdateData.buyerEmail = options.billingAddress.email || null
+        }
+      }
+
+      await tx
+        .update(orders)
+        .set(orderUpdateData)
+        .where(and(eq(orders.id, orderId), eq(orders.companyId, companyId)))
+    })
+
+    const { createInvoiceForOrder } = await import('@/lib/invoice-service')
+    const invResult = await createInvoiceForOrder(orderId, companyId, {
+      taxOption: selectedTaxOption,
+      recipientVatId: cleanVatId || undefined,
+      customText:
+        options.customText !== undefined
+          ? options.customText.trim() || undefined
+          : undefined,
+      allowReplaceCancelledInvoice: true,
+      skipReconciliation: isTaxExempt || Boolean(currentRaw.manualTaxOverride),
+    })
+
+    if (!invResult || ('skipped' in invResult && invResult.skipped)) {
+      const reason = (invResult as any)?.reason || 'Neue Rechnung konnte nicht erstellt werden.'
+      return {
+        error: cancellationInvoiceNumber
+          ? `Alte Rechnung wurde storniert (${cancellationInvoiceNumber}), aber die neue Rechnung konnte nicht erstellt werden: ${reason}`
+          : reason,
+      }
+    }
+
+    const newInvoiceId = (invResult as any).invoiceId as string
+    const newInvoiceNumber = (invResult as any).invoiceNumber as string
+
+    // Log creation audit trail on the new invoice
+    const { invoiceLogs } = await import('@/db/schema/invoices')
+    const logParts = ['Neue Rechnung für Bestellung erstellt (Rechnungsstorno ohne Erstattung).']
+    if (cancelledInvoiceNumber) {
+      logParts.push(
+        `Ersetzt stornierte Rechnung ${cancelledInvoiceNumber}${cancellationInvoiceNumber ? ` (Stornobeleg ${cancellationInvoiceNumber})` : ''}.`
+      )
+    }
+    if (cleanVatId) {
+      logParts.push(`Kunden-USt-IdNr.: ${cleanVatId}.`)
+    }
+    if (isTaxExempt) {
+      logParts.push(`Steueroption: ${selectedTaxOption} (0% MwSt.).`)
+    }
+    if (cleanReason) {
+      logParts.push(`Grund: ${cleanReason}`)
+    }
+
+    await db.insert(invoiceLogs).values({
+      invoiceId: newInvoiceId,
+      companyId,
+      userId: auth.userId,
+      action: 'created',
+      note: logParts.join(' '),
+    })
+
+    // Append concise audit trail to order notes
+    const orderNoteEntry = cancellationInvoiceNumber
+      ? `[Rechnung neu erstellt am ${todayStr}: RG ${cancelledInvoiceNumber} storniert (${cancellationInvoiceNumber}) -> neue RG ${newInvoiceNumber}${cleanVatId ? ` | USt-IdNr. ${cleanVatId}` : ''}${cleanReason ? ` | ${cleanReason}` : ''}]`
+      : `[Neue Rechnung erstellt am ${todayStr}: RG ${newInvoiceNumber}${cleanVatId ? ` | USt-IdNr. ${cleanVatId}` : ''}${cleanReason ? ` | ${cleanReason}` : ''}]`
+
+    await db
+      .update(orders)
+      .set({
+        notes: order.notes ? `${order.notes}\n${orderNoteEntry}` : orderNoteEntry,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(orders.id, orderId), eq(orders.companyId, companyId)))
+
+    revalidatePath('/orders')
+    revalidatePath('/invoices')
+
+    return {
+      success: true,
+      mode: options.mode,
+      cancelledInvoiceNumber,
+      cancellationInvoiceId,
+      cancellationInvoiceNumber,
+      newInvoiceId,
+      newInvoiceNumber,
+      message: cancellationInvoiceNumber
+        ? `Rechnung ${cancelledInvoiceNumber} wurde ohne Erstattung storniert (${cancellationInvoiceNumber}) und neue Rechnung ${newInvoiceNumber} wurde erstellt.`
+        : `Neue Rechnung ${newInvoiceNumber} wurde erfolgreich erstellt.`,
+    }
+  } catch (error: any) {
+    console.error('[CancelAndReissueOrderInvoiceAction] Error:', error)
+    return {
+      error: error?.message || 'Fehler beim Stornieren / Neuerstellen der Rechnung.',
+    }
+  }
+}
+
+
 
 

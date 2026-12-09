@@ -81,6 +81,15 @@ export async function getInvoiceXmlAction(invoiceId: string) {
     .from(invoiceItems)
     .where(eq(invoiceItems.invoiceId, invoiceId))
 
+  const linkedOrder = await db.query.orders.findFirst({
+    where: and(eq(orders.invoiceId, invoiceId), eq(orders.companyId, companyId)),
+    columns: { rawPayload: true }
+  })
+  const buyerVatId =
+    (linkedOrder?.rawPayload as any)?.manualMetadata?.recipientVatId ||
+    (linkedOrder?.rawPayload as any)?.manualBillingAddress?.vatId ||
+    undefined
+
   const xml = generateZugferdXml({
     invoiceNumber: invoice.invoiceNumber,
     issueDate: invoice.createdAt,
@@ -103,6 +112,7 @@ export async function getInvoiceXmlAction(invoiceId: string) {
     },
     buyer: {
       name: invoice.recipientName,
+      vatId: buyerVatId,
       street: invoice.recipientStreet || undefined,
       zip: invoice.recipientZip || undefined,
       city: invoice.recipientCity || undefined,
@@ -551,9 +561,10 @@ export async function markInvoiceAsPaidAction(invoiceId: string) {
   return { success: true }
 }
 
-export async function cancelInvoiceAction(invoiceId: string) {
+export async function cancelInvoiceAction(invoiceId: string, options?: { reason?: string }) {
   const auth = await requireAuth()
   const companyId = auth.activeCompanyId
+  const reasonSuffix = options?.reason?.trim() ? ` Grund: ${options.reason.trim()}` : ''
 
   try {
     const result = await db.transaction(async (tx) => {
@@ -630,19 +641,20 @@ export async function cancelInvoiceAction(invoiceId: string) {
           companyId,
           userId: auth.userId,
           action: 'edited',
-          note: `Rechnung wurde storniert. Stornobeleg ${cancelsInvoiceNumber} wurde erstellt.`
+          note: `Rechnung wurde storniert. Stornobeleg ${cancelsInvoiceNumber} wurde erstellt.${reasonSuffix}`
         },
         {
           invoiceId: cancellationInvoice.id,
           companyId,
           userId: auth.userId,
           action: 'edited',
-          note: `Stornobeleg für Rechnung ${invoice.invoiceNumber} erstellt.`
+          note: `Stornobeleg für Rechnung ${invoice.invoiceNumber} erstellt.${reasonSuffix}`
         }
       ])
 
       return {
         success: true,
+        originalInvoiceNumber: invoice.invoiceNumber,
         cancellationInvoiceId: cancellationInvoice.id,
         cancellationInvoiceNumber: cancelsInvoiceNumber
       }

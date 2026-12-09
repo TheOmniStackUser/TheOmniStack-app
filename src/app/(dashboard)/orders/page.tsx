@@ -457,60 +457,62 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     const raw = order.rawPayload as any
     const resolvedBilling = resolveBillingAddress(order)
 
-    // Normalize displayed item pricing for stale eBay or Shopify orders
+    // Normalize displayed item pricing for stale eBay or Shopify orders (skip if manually overridden e.g. EU B2B 0% VAT)
     let displayItems = order.items
     let displaySubtotal = order.subtotalAmount
     let displayTax = order.taxAmount
-    if (order.marketplace === 'ebay') {
-      const reconciled = computeReconciledEbayOrderItems(order)
-      if (reconciled) {
-        const fixedById = new Map(reconciled.updates.map((u) => [u.item.id, u.netUnit.toFixed(4)]))
-        displayItems = order.items.map((item: any) => {
-          const fixedUnit = fixedById.get(item.id)
-          return fixedUnit ? { ...item, unitPrice: fixedUnit } : item
-        })
-        const newSub = reconciled.updates.reduce(
-          (sum, u) => sum + parseFloat(u.netUnit.toFixed(4)) * u.qty,
-          0
-        )
-        displaySubtotal = newSub.toFixed(2)
-        displayTax = (reconciled.rawTotal - newSub).toFixed(2)
-      }
-    } else if (order.marketplace === 'shopify') {
-      const reconciled = computeReconciledShopifyOrderItems(order)
-      if (reconciled) {
-        displayItems = reconciled.items.map((item, idx) => ({
-          id: `reconciled-${order.id}-${idx}`,
-          orderId: order.id,
-          companyId: order.companyId,
-          position: String(idx),
-          sku: item.sku,
-          asin: null,
-          title: item.title,
-          quantity: item.quantity.toFixed(2),
-          unitPrice: item.netUnit.toFixed(4),
-          taxRate: item.taxRate.toFixed(4),
-        })) as any
-        displaySubtotal = reconciled.subtotalAmount.toFixed(2)
-        displayTax = reconciled.taxAmount.toFixed(2)
-      }
-    } else if (order.marketplace === 'amazon') {
-      const reconciled = computeReconciledAmazonOrderItems(order)
-      if (reconciled) {
-        displayItems = reconciled.items.map((item, idx) => ({
-          id: `reconciled-${order.id}-${idx}`,
-          orderId: order.id,
-          companyId: order.companyId,
-          position: String(idx),
-          sku: item.sku,
-          asin: item.asin || null,
-          title: item.title,
-          quantity: item.quantity.toFixed(2),
-          unitPrice: item.netUnit.toFixed(4),
-          taxRate: item.taxRate.toFixed(4),
-        })) as any
-        displaySubtotal = reconciled.subtotalAmount.toFixed(2)
-        displayTax = reconciled.taxAmount.toFixed(2)
+    if (!raw?.manualTaxOverride) {
+      if (order.marketplace === 'ebay') {
+        const reconciled = computeReconciledEbayOrderItems(order)
+        if (reconciled) {
+          const fixedById = new Map(reconciled.updates.map((u) => [u.item.id, u.netUnit.toFixed(4)]))
+          displayItems = order.items.map((item: any) => {
+            const fixedUnit = fixedById.get(item.id)
+            return fixedUnit ? { ...item, unitPrice: fixedUnit } : item
+          })
+          const newSub = reconciled.updates.reduce(
+            (sum, u) => sum + parseFloat(u.netUnit.toFixed(4)) * u.qty,
+            0
+          )
+          displaySubtotal = newSub.toFixed(2)
+          displayTax = (reconciled.rawTotal - newSub).toFixed(2)
+        }
+      } else if (order.marketplace === 'shopify') {
+        const reconciled = computeReconciledShopifyOrderItems(order)
+        if (reconciled) {
+          displayItems = reconciled.items.map((item, idx) => ({
+            id: `reconciled-${order.id}-${idx}`,
+            orderId: order.id,
+            companyId: order.companyId,
+            position: String(idx),
+            sku: item.sku,
+            asin: null,
+            title: item.title,
+            quantity: item.quantity.toFixed(2),
+            unitPrice: item.netUnit.toFixed(4),
+            taxRate: item.taxRate.toFixed(4),
+          })) as any
+          displaySubtotal = reconciled.subtotalAmount.toFixed(2)
+          displayTax = reconciled.taxAmount.toFixed(2)
+        }
+      } else if (order.marketplace === 'amazon') {
+        const reconciled = computeReconciledAmazonOrderItems(order)
+        if (reconciled) {
+          displayItems = reconciled.items.map((item, idx) => ({
+            id: `reconciled-${order.id}-${idx}`,
+            orderId: order.id,
+            companyId: order.companyId,
+            position: String(idx),
+            sku: item.sku,
+            asin: item.asin || null,
+            title: item.title,
+            quantity: item.quantity.toFixed(2),
+            unitPrice: item.netUnit.toFixed(4),
+            taxRate: item.taxRate.toFixed(4),
+          })) as any
+          displaySubtotal = reconciled.subtotalAmount.toFixed(2)
+          displayTax = reconciled.taxAmount.toFixed(2)
+        }
       }
     }
 
@@ -520,9 +522,25 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         orderNumber: raw.orderNumber,
         name: raw.name,
         financial_status: raw.financial_status,
+        manualTaxOverride: raw.manualTaxOverride,
+        manualMetadata: raw.manualMetadata
+          ? {
+              taxOption: raw.manualMetadata.taxOption,
+              recipientVatId: raw.manualMetadata.recipientVatId,
+              customText: raw.manualMetadata.customText,
+            }
+          : undefined,
         manualBillingAddress: raw.manualBillingAddress || resolvedBilling,
         invoiceAddress: raw.invoiceAddress,
-        customer: raw.customer ? { billing_address: raw.customer.billing_address } : undefined,
+        customer: raw.customer
+          ? {
+              billing_address: raw.customer.billing_address,
+              vat_number: raw.customer.vat_number,
+            }
+          : undefined,
+        rawOrder: raw.rawOrder?.BuyerTaxInfo
+          ? { BuyerTaxInfo: raw.rawOrder.BuyerTaxInfo }
+          : undefined,
         billing_street: raw.billing_street,
         billing_zip_code: raw.billing_zip_code,
         billing_city: raw.billing_city,

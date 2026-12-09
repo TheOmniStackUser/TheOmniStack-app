@@ -24,6 +24,7 @@ export function generateZugferdXml(data: {
   }
   buyer: {
     name: string
+    vatId?: string
     street?: string
     zip?: string
     city?: string
@@ -181,6 +182,7 @@ export function generateZugferdXml(data: {
           <ram:CityName>${escapeXml(data.buyer.city || '')}</ram:CityName>
           <ram:CountryID>${escapeXml(data.buyer.country)}</ram:CountryID>
         </ram:PostalTradeAddress>
+        ${data.buyer.vatId ? `<ram:SpecifiedTaxRegistration><ram:ID schemeID="VA">${escapeXml(data.buyer.vatId)}</ram:ID></ram:SpecifiedTaxRegistration>` : ''}
       </ram:BuyerTradeParty>
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeDelivery>

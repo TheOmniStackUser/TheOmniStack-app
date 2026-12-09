@@ -117,7 +117,7 @@ interface InvoiceProps {
     footerTextEn?: string
     internationalLanguage?: string
   }
-  recipient: { name: string, company?: string, addressAddition?: string, phone?: string, street: string, zip: string, city: string, country: string }
+  recipient: { name: string, company?: string, addressAddition?: string, phone?: string, street: string, zip: string, city: string, country: string, vatId?: string }
   items: Array<{ sku?: string, title: string, quantity: number, unitPrice: number, taxRate: number }>
   currency: string
   paymentMethod?: string
@@ -190,6 +190,50 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
       'ITA': { de: 'Italien', en: 'Italy' },
       'ES': { de: 'Spanien', en: 'Spain' },
       'ESP': { de: 'Spanien', en: 'Spain' },
+      'PL': { de: 'Polen', en: 'Poland' },
+      'POL': { de: 'Polen', en: 'Poland' },
+      'CZ': { de: 'Tschechien', en: 'Czech Republic' },
+      'CZE': { de: 'Tschechien', en: 'Czech Republic' },
+      'DK': { de: 'Dänemark', en: 'Denmark' },
+      'DNK': { de: 'Dänemark', en: 'Denmark' },
+      'SE': { de: 'Schweden', en: 'Sweden' },
+      'SWE': { de: 'Schweden', en: 'Sweden' },
+      'SK': { de: 'Slowakei', en: 'Slovakia' },
+      'SVK': { de: 'Slowakei', en: 'Slovakia' },
+      'SI': { de: 'Slowenien', en: 'Slovenia' },
+      'SVN': { de: 'Slowenien', en: 'Slovenia' },
+      'HU': { de: 'Ungarn', en: 'Hungary' },
+      'HUN': { de: 'Ungarn', en: 'Hungary' },
+      'LU': { de: 'Luxemburg', en: 'Luxembourg' },
+      'LUX': { de: 'Luxemburg', en: 'Luxembourg' },
+      'PT': { de: 'Portugal', en: 'Portugal' },
+      'PRT': { de: 'Portugal', en: 'Portugal' },
+      'IE': { de: 'Irland', en: 'Ireland' },
+      'IRL': { de: 'Irland', en: 'Ireland' },
+      'FI': { de: 'Finnland', en: 'Finland' },
+      'FIN': { de: 'Finnland', en: 'Finland' },
+      'GR': { de: 'Griechenland', en: 'Greece' },
+      'GRC': { de: 'Griechenland', en: 'Greece' },
+      'RO': { de: 'Rumänien', en: 'Romania' },
+      'ROU': { de: 'Rumänien', en: 'Romania' },
+      'BG': { de: 'Bulgarien', en: 'Bulgaria' },
+      'BGR': { de: 'Bulgarien', en: 'Bulgaria' },
+      'HR': { de: 'Kroatien', en: 'Croatia' },
+      'HRV': { de: 'Kroatien', en: 'Croatia' },
+      'EE': { de: 'Estland', en: 'Estonia' },
+      'EST': { de: 'Estland', en: 'Estonia' },
+      'LV': { de: 'Lettland', en: 'Latvia' },
+      'LVA': { de: 'Lettland', en: 'Latvia' },
+      'LT': { de: 'Litauen', en: 'Lithuania' },
+      'LTU': { de: 'Litauen', en: 'Lithuania' },
+      'MT': { de: 'Malta', en: 'Malta' },
+      'MLT': { de: 'Malta', en: 'Malta' },
+      'CY': { de: 'Zypern', en: 'Cyprus' },
+      'CYP': { de: 'Zypern', en: 'Cyprus' },
+      'GB': { de: 'Vereinigtes Königreich', en: 'United Kingdom' },
+      'GBR': { de: 'Vereinigtes Königreich', en: 'United Kingdom' },
+      'NO': { de: 'Norwegen', en: 'Norway' },
+      'NOR': { de: 'Norwegen', en: 'Norway' },
     }
     const match = names[code.toUpperCase()]
     if (match) return currentLang === 'de' ? match.de : match.en
@@ -333,14 +377,28 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
   const senderLineText = `${company.legalName || company.name} - ${company.street} - ${company.zip} ${company.city}`
 
   const getTaxReason = (option?: string) => {
+    if (lang === 'en') {
+      switch (option) {
+        case 'kleinunternehmer': return 'No VAT charged pursuant to § 19 UStG (German small business regulation).'
+        case 'drittland': return 'Tax-exempt export delivery (non-EU third country).'
+        case 'eu_vat_id': return 'Reverse Charge – VAT liability shifts to the recipient.'
+        case 'eu_no_vat_id': return 'Non-taxable supply (EU).'
+        case 'reverse_charge': return 'Reverse Charge – VAT liability shifts to the recipient.'
+        case 'innergemeinschaftlich': return 'Tax-exempt intra-Community supply pursuant to § 4 No. 1b in conjunction with § 6a UStG.'
+        case 'ausfuhr': return 'Tax-exempt export delivery pursuant to § 4 No. 1a UStG.'
+        case 'sonstige': return 'Tax-exempt supply.'
+        case 'innenumsatz': return 'Non-taxable internal transaction.'
+        default: return null
+      }
+    }
     switch (option) {
       case 'kleinunternehmer': return 'Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.'
       case 'drittland': return 'Nicht steuerbare Lieferung (Drittland).'
       case 'eu_vat_id': return 'Steuerschuldnerschaft des Leistungsempfängers (Reverse Charge).'
       case 'eu_no_vat_id': return 'Nicht steuerbare Lieferung (EU).'
       case 'reverse_charge': return 'Steuerschuldnerschaft des Leistungsempfängers (Reverse Charge).'
-      case 'innergemeinschaftlich': return 'Steuerfreie innergemeinschaftliche Lieferung.'
-      case 'ausfuhr': return 'Steuerfreie Ausfuhrlieferung.'
+      case 'innergemeinschaftlich': return 'Steuerfreie innergemeinschaftliche Lieferung gemäß § 4 Nr. 1b i.V.m. § 6a UStG.'
+      case 'ausfuhr': return 'Steuerfreie Ausfuhrlieferung gemäß § 4 Nr. 1a UStG.'
       case 'sonstige': return 'Steuerfreie Lieferung.'
       case 'innenumsatz': return 'Nicht steuerbarer Innenumsatz.'
       default: return null
@@ -371,6 +429,7 @@ export const InvoiceDocument: React.FC<InvoiceProps> = ({
               {!!recipient.street && <Text style={styles.bold}>{decodeHtmlEntities(recipient.street)}</Text>}
               <Text style={styles.bold}>{recipient.zip} {decodeHtmlEntities(recipient.city)}</Text>
               <Text style={styles.bold}>{countryDisplay}</Text>
+              {recipient.vatId && <Text style={{ marginTop: 4 }}>{t.vatId}: {recipient.vatId}</Text>}
               {recipient.phone && <Text style={{ ...styles.bold, marginTop: 5 }}>Tel: {recipient.phone}</Text>}
             </View>
           </View>

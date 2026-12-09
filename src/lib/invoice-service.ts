@@ -651,6 +651,7 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
   cancelsInvoiceId?: string,
   customText?: string, 
   taxOption?: string, 
+  recipientVatId?: string,
   dueDate?: Date, 
   status?: 'issued' | 'draft', 
   draftName?: string,
@@ -661,7 +662,9 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
   buyerReference?: string,
   externalId?: string,
   orderDate?: Date,
-  documentType?: 'invoice' | 'quote' | 'delivery_note'
+  documentType?: 'invoice' | 'quote' | 'delivery_note',
+  allowReplaceCancelledInvoice?: boolean,
+  skipReconciliation?: boolean,
 } = {}) {
   const { 
     txContext, 
@@ -669,6 +672,7 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
     cancelsInvoiceId,
     customText, 
     taxOption, 
+    recipientVatId,
     dueDate: customDueDate, 
     status = 'issued', 
     draftName,
@@ -679,7 +683,9 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
     buyerReference,
     externalId,
     orderDate: customOrderDate,
-    documentType = 'invoice'
+    documentType = 'invoice',
+    allowReplaceCancelledInvoice = false,
+    skipReconciliation = false,
   } = options
   // 1. Fetch data needed for PDF (outside transaction for better performance)
   const dbClient = txContext || db
@@ -707,7 +713,18 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
   })
 
   if (!order) throw new Error('Order not found')
-  if (order.invoiceId && documentType === 'invoice') return { skipped: true, reason: 'Invoice already exists' }
+  if (order.invoiceId && documentType === 'invoice') {
+    if (!allowReplaceCancelledInvoice) {
+      return { skipped: true, reason: 'Invoice already exists' }
+    }
+    const existingInv = await dbClient.query.invoices.findFirst({
+      where: and(eq(invoices.id, order.invoiceId), eq(invoices.companyId, companyId)),
+      columns: { status: true }
+    })
+    if (existingInv && existingInv.status !== 'cancelled') {
+      return { skipped: true, reason: 'Bestehende Rechnung ist nicht storniert' }
+    }
+  }
 
   // Replacement, noInvoice, 0 EUR, or Amazon Switzerland orders: do not permit formal invoice creation
   if ((documentType === 'invoice' || !documentType) && !isCreditNote) {
@@ -718,25 +735,29 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
     }
   }
 
-  // Self-heal stale eBay multi-quantity unit prices before generating PDF or persisting invoice
-  try {
-    await reconcileEbayOrderItemsIfNeeded(order, companyId, dbClient)
-  } catch (reconcileErr) {
-    console.warn(`[InvoiceService] eBay order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
-  }
+  const hasManualTaxOverride = Boolean(skipReconciliation || (order.rawPayload as any)?.manualTaxOverride)
 
-  // Self-heal stale Shopify orders (missing discounts, shipping, or tax-excluded pricing)
-  try {
-    await reconcileShopifyOrderItemsIfNeeded(order, companyId, dbClient)
-  } catch (reconcileErr) {
-    console.warn(`[InvoiceService] Shopify order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
-  }
+  if (!hasManualTaxOverride) {
+    // Self-heal stale eBay multi-quantity unit prices before generating PDF or persisting invoice
+    try {
+      await reconcileEbayOrderItemsIfNeeded(order, companyId, dbClient)
+    } catch (reconcileErr) {
+      console.warn(`[InvoiceService] eBay order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+    }
 
-  // Self-heal stale Amazon orders (missing shipping, shipping discounts, or promotions)
-  try {
-    await reconcileAmazonOrderItemsIfNeeded(order, companyId, dbClient)
-  } catch (reconcileErr) {
-    console.warn(`[InvoiceService] Amazon order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+    // Self-heal stale Shopify orders (missing discounts, shipping, or tax-excluded pricing)
+    try {
+      await reconcileShopifyOrderItemsIfNeeded(order, companyId, dbClient)
+    } catch (reconcileErr) {
+      console.warn(`[InvoiceService] Shopify order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+    }
+
+    // Self-heal stale Amazon orders (missing shipping, shipping discounts, or promotions)
+    try {
+      await reconcileAmazonOrderItemsIfNeeded(order, companyId, dbClient)
+    } catch (reconcileErr) {
+      console.warn(`[InvoiceService] Amazon order reconciliation warning for ${order.marketplaceOrderId}:`, reconcileErr)
+    }
   }
 
   const [company] = await dbClient.select().from(companies).where(eq(companies.id, companyId)).limit(1)
@@ -885,6 +906,7 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
           zip: billingZip,
           city: billingCity,
           country: billingCountry,
+          vatId: recipientVatId || metadata.recipientVatId || (order.rawPayload as any)?.manualBillingAddress?.vatId || undefined,
         },
         items: order.items.map((i: typeof orderItems.$inferSelect) => ({
           sku: i.sku,
@@ -924,7 +946,18 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
         where: and(eq(orders.id, orderId), eq(orders.companyId, companyId)),
         columns: { invoiceId: true }
       })
-      if (currentOrder?.invoiceId) return { skipped: true, reason: 'Invoice already exists' }
+      if (currentOrder?.invoiceId) {
+        if (!allowReplaceCancelledInvoice) {
+          return { skipped: true, reason: 'Invoice already exists' }
+        }
+        const existingInv = await tx.query.invoices.findFirst({
+          where: and(eq(invoices.id, currentOrder.invoiceId), eq(invoices.companyId, companyId)),
+          columns: { status: true }
+        })
+        if (existingInv && existingInv.status !== 'cancelled') {
+          return { skipped: true, reason: 'Bestehende Rechnung ist nicht storniert' }
+        }
+      }
     }
 
     // Increment document next number if auto-numbering is enabled
@@ -1249,6 +1282,7 @@ export async function regenerateInvoicePdf(invoiceId: string, companyId: string)
           zip: invoice.recipientZip || '',
           city: invoice.recipientCity || '',
           country: invoice.recipientCountry || 'DE',
+          vatId: metadata.recipientVatId || (order?.rawPayload as any)?.manualBillingAddress?.vatId || undefined,
         },
         items: invoice.items.map((i: any) => ({
           sku: i.sku,

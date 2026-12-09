@@ -4,7 +4,7 @@ import { useState, Fragment, ReactNode, useEffect, useMemo, useTransition, useRe
 import { createPortal } from 'react-dom'
 import { format } from 'date-fns'
 import { de } from 'date-fns/locale'
-import { Package, Truck, CheckCircle2, Store, Clock, XCircle, RefreshCw, Copy, Check, Calendar, Scissors, RotateCcw, AlertTriangle, Archive, ArchiveRestore } from 'lucide-react'
+import { Package, Truck, CheckCircle2, Store, Clock, XCircle, RefreshCw, Copy, Check, Calendar, Scissors, RotateCcw, AlertTriangle, Archive, ArchiveRestore, FileX2, FilePlus2 } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { generateHermesLabelsAction, generateDhlLabelsAction, generateSingleDhlReturnLabelAction, generateDpdLabelsAction } from '@/app/actions/shipping'
 import { archiveOrderAction, archiveOrdersBulkAction, unarchiveOrderAction, unarchiveOrdersBulkAction, updateOrderStatusAction, updateOrderAddressAction, updateOrderBillingAddressAction, generateOrDownloadInvoicesBulkAction, markOrderAsShippedManuallyAction, getOrderLabelsAction, updateOrderNotesAction, refundOrderAction, refundOrderPartialAction, updateOrderScheduledShipmentDateAction, bulkScheduleLaterShipmentAction, retryMarketplaceConfirmationAction, markMarketplaceConfirmationAsConfirmedAction, markMarketplaceConfirmationsBulkAction } from '@/app/actions/orders'
@@ -17,6 +17,7 @@ import { OttoRefundModal } from '@/components/orders/OttoRefundModal'
 import { DecathlonRefundModal } from '@/components/orders/DecathlonRefundModal'
 import { SplitOrderModal } from '@/components/orders/SplitOrderModal'
 import { CancelOrderModal } from '@/components/orders/CancelOrderModal'
+import { CancelAndReissueInvoiceModal } from '@/components/orders/CancelAndReissueInvoiceModal'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { getMarketplaceShippingInfo } from '@/lib/order-dates'
 import { getOrderDisplayNumber } from '@/lib/order-number'
@@ -353,23 +354,28 @@ const renderOrderProgress = (order: OrderWithItems, customMiraklIntegrations: an
 
   // 4. Invoice (Rechnung)
   const isAmazonCH = isAmazonSwitzerlandOrder(order)
+  const isInvoiceCancelled = Boolean(order.invoiceId && order.invoice?.status === 'cancelled')
   const noInvoiceReason = !states.invoice ? getOrderNoInvoiceReason(order) : null
   const replDetails = getOrderReplacementDetails(order)
   const invoiceNumber = order.invoice?.invoiceNumber
   const invoiceDate = order.invoice?.issuedAt || order.invoice?.createdAt
   const invoiceDateStr = invoiceDate ? format(new Date(invoiceDate), 'dd.MM.yyyy', { locale: de }) : ''
-  const invoiceTooltipTitle = states.invoice 
-    ? "Rechnung erstellt" 
-    : (noInvoiceReason ? "Keine Rechnung erforderlich" : "Rechnung ausstehend")
-  const invoiceTooltipSubtitle = states.invoice 
-    ? `Nr. ${invoiceNumber} vom ${invoiceDateStr}` 
-    : (isAmazonCH
-        ? "Amazon Schweiz (Amazon VCS / Facilitator)"
-        : replDetails.isReplacement
-          ? "Ersatzlieferung (ohne Berechnung)"
-          : noInvoiceReason
-            ? "0,00 € Bestellung (ohne Rechnung)"
-            : "Rechnung fehlt")
+  const invoiceTooltipTitle = isInvoiceCancelled
+    ? "Rechnung storniert"
+    : states.invoice 
+      ? "Rechnung erstellt" 
+      : (noInvoiceReason ? "Keine Rechnung erforderlich" : "Rechnung ausstehend")
+  const invoiceTooltipSubtitle = isInvoiceCancelled
+    ? `Nr. ${invoiceNumber} storniert – neue Rechnung kann erstellt werden`
+    : states.invoice 
+      ? `Nr. ${invoiceNumber} vom ${invoiceDateStr}` 
+      : (isAmazonCH
+          ? "Amazon Schweiz (Amazon VCS / Facilitator)"
+          : replDetails.isReplacement
+            ? "Ersatzlieferung (ohne Berechnung)"
+            : noInvoiceReason
+              ? "0,00 € Bestellung (ohne Rechnung)"
+              : "Rechnung fehlt")
 
   // 5. Shipping Label (Versandlabel)
   const labelTooltipTitle = states.label ? "Versandlabel erstellt" : "Kein Versandlabel"
@@ -417,7 +423,7 @@ const renderOrderProgress = (order: OrderWithItems, customMiraklIntegrations: an
 
       {/* 4. Rechnung */}
       <Tooltip title={invoiceTooltipTitle} subtitle={invoiceTooltipSubtitle}>
-        <svg className={`w-5 h-5 ${getIconClass(states.invoice)}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+        <svg className={`w-5 h-5 ${isInvoiceCancelled ? 'text-amber-500 hover:text-amber-600 transition-colors' : getIconClass(states.invoice)}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
           <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
           <polyline points="14 2 14 8 20 8" />
           <line x1="16" y1="13" x2="8" y2="13" />
@@ -600,6 +606,7 @@ export function OrdersTable({
   const [showDecathlonRefundModal, setShowDecathlonRefundModal] = useState<OrderWithItems | null>(null)
   const [splitOrderModal, setSplitOrderModal] = useState<OrderWithItems | null>(null)
   const [cancelOrderModal, setCancelOrderModal] = useState<OrderWithItems | null>(null)
+  const [reissueInvoiceModal, setReissueInvoiceModal] = useState<OrderWithItems | null>(null)
   const [manualTrackingNumber, setManualTrackingNumber] = useState('')
   const [manualReturnTrackingNumber, setManualReturnTrackingNumber] = useState('')
   const [manualCarrier, setManualCarrier] = useState('DHL')
@@ -3174,8 +3181,34 @@ const filteredOrders = orders;
                                 </span>
                               )}
 
-                              {/* 3. Rechnung generieren / abrufen */}
-                              {!order.invoiceId && !getOrderNoInvoiceReason(order) ? (
+                              {/* 3. Rechnung generieren / abrufen oder stornieren & neu erstellen */}
+                              {order.invoiceId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuOrderId(null)
+                                    setMenuPosition(null)
+                                    setReissueInvoiceModal(order)
+                                  }}
+                                  className={`flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-colors whitespace-nowrap ${
+                                    order.invoice?.status === 'cancelled'
+                                      ? 'text-emerald-700 hover:bg-emerald-50/70'
+                                      : 'text-amber-700 hover:bg-amber-50/70'
+                                  }`}
+                                >
+                                  {order.invoice?.status === 'cancelled' ? (
+                                    <>
+                                      <FilePlus2 className="w-4 h-4 text-emerald-600" />
+                                      Neue Rechnung erstellen
+                                    </>
+                                  ) : (
+                                    <>
+                                      <FileX2 className="w-4 h-4 text-amber-600" />
+                                      Rechnung stornieren / neu erstellen
+                                    </>
+                                  )}
+                                </button>
+                              ) : !getOrderNoInvoiceReason(order) ? (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3192,7 +3225,7 @@ const filteredOrders = orders;
                               ) : (
                                 <span className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-slate-400 bg-slate-50/30 cursor-not-allowed select-none whitespace-nowrap">
                                   <svg className="w-4 h-4 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                  {order.invoiceId ? 'Rechnung bereits vorhanden' : 'Keine Rechnung erforderlich'}
+                                  Keine Rechnung erforderlich
                                 </span>
                               )}
 
@@ -3654,8 +3687,29 @@ const filteredOrders = orders;
                                   </div>
                                 )}
                                 <div>
-                                  <span className="font-medium">Rechnungsdatum:</span> <span className="text-gray-500">{formattedRechnungsDate}</span>
+                                  <span className="font-medium">Rechnungsdatum:</span>{' '}
+                                  <span className="text-gray-500">{formattedRechnungsDate}</span>
+                                  {order.invoice?.invoiceNumber && (
+                                    <span className="ml-2 inline-flex items-center gap-1.5">
+                                      <span className="font-mono text-xs text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                                        {order.invoice.invoiceNumber}
+                                      </span>
+                                      {order.invoice.status === 'cancelled' && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold">
+                                          Storniert
+                                        </span>
+                                      )}
+                                    </span>
+                                  )}
                                 </div>
+                                {Boolean((order.rawPayload as any)?.manualMetadata?.recipientVatId) && (
+                                  <div>
+                                    <span className="font-medium">Kunden-USt-IdNr.:</span>{' '}
+                                    <span className="font-mono text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded">
+                                      {(order.rawPayload as any).manualMetadata.recipientVatId}
+                                    </span>
+                                  </div>
+                                )}
                                 <div>
                                   <span className="font-medium">MwSt. (Gesamt):</span> <span className="text-gray-500">{new Intl.NumberFormat('de-DE', { style: 'currency', currency: order.currency }).format(order.taxAmount ? Number(order.taxAmount) : 0)}</span>
                                 </div>
@@ -3675,17 +3729,52 @@ const filteredOrders = orders;
 
                                     {/* @ts-ignore */}
                                     {order.invoiceId && (
-                                      <button 
-                                        onClick={(e) => {
-                                          e.stopPropagation()
-                                          handleOpenInvoice(order.invoiceId!)
-                                        }}
-                                        disabled={loadingInvoiceId === order.invoiceId}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 border border-blue-200 rounded-lg text-xs font-bold text-blue-700 hover:bg-blue-100 transition-all shadow-sm disabled:opacity-50"
-                                      >
-                                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
-                                        {loadingInvoiceId === order.invoiceId ? 'Lädt...' : 'Rechnung öffnen'}
-                                      </button>
+                                      <>
+                                        <button 
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            handleOpenInvoice(order.invoiceId!)
+                                          }}
+                                          disabled={loadingInvoiceId === order.invoiceId}
+                                          className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 border border-blue-200 rounded-lg text-xs font-bold text-blue-700 hover:bg-blue-100 transition-all shadow-sm disabled:opacity-50"
+                                        >
+                                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                                          {loadingInvoiceId === order.invoiceId
+                                            ? 'Lädt...'
+                                            : order.invoice?.status === 'cancelled'
+                                              ? 'Stornierte RG öffnen'
+                                              : 'Rechnung öffnen'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            setReissueInvoiceModal(order)
+                                          }}
+                                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all shadow-sm border ${
+                                            order.invoice?.status === 'cancelled'
+                                              ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                              : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                                          }`}
+                                          title={
+                                            order.invoice?.status === 'cancelled'
+                                              ? 'Neue Rechnung für diese Bestellung erstellen (z.B. B2B mit USt-IdNr.)'
+                                              : 'Nur Rechnung stornieren (ohne Erstattung) und optional direkt neu erstellen (z.B. B2B mit USt-IdNr.)'
+                                          }
+                                        >
+                                          {order.invoice?.status === 'cancelled' ? (
+                                            <>
+                                              <FilePlus2 className="w-3.5 h-3.5 text-emerald-600" />
+                                              Neue Rechnung erstellen
+                                            </>
+                                          ) : (
+                                            <>
+                                              <FileX2 className="w-3.5 h-3.5 text-amber-600" />
+                                              Rechnung stornieren / neu erstellen
+                                            </>
+                                          )}
+                                        </button>
+                                      </>
                                     )}
 
                                     {order.status === 'pending' && (
@@ -5985,6 +6074,20 @@ const filteredOrders = orders;
           order={cancelOrderModal}
           isOpen={!!cancelOrderModal}
           onClose={() => setCancelOrderModal(null)}
+          onSuccess={(res) => {
+            showToast(res.message, 'success')
+            router.refresh()
+          }}
+        />
+      )}
+
+      {/* Cancel & Reissue Invoice Modal (Rechnungsstorno ohne Erstattung) */}
+      {reissueInvoiceModal && (
+        <CancelAndReissueInvoiceModal
+          key={`${reissueInvoiceModal.id}-${reissueInvoiceModal.invoiceId || 'none'}-${reissueInvoiceModal.invoice?.status || 'none'}`}
+          order={reissueInvoiceModal}
+          isOpen={!!reissueInvoiceModal}
+          onClose={() => setReissueInvoiceModal(null)}
           onSuccess={(res) => {
             showToast(res.message, 'success')
             router.refresh()

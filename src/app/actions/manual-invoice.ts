@@ -224,6 +224,7 @@ export async function createManualInvoiceAction(data: {
             draftName: data.draftName,
             customText: data.customText,
             taxOption: data.taxOption,
+            recipientVatId: data.customer.vatId?.trim() || undefined,
             shippingCountry: data.shippingCountry,
             destinationCountry: data.destinationCountry,
             taxCountry: data.taxCountry,
