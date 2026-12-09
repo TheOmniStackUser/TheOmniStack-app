@@ -40,6 +40,19 @@ const SAMPLE_PAYLOADS: Record<string, any> = {
   get_system_health: {},
   list_orders: { limit: 10, status: 'pending', archived: false },
   get_order_details: { orderId: 'REPLACE_WITH_ORDER_ID' },
+  create_manual_order: {
+    shippingName: 'Max Mustermann',
+    shippingStreet: 'Musterstrasse 1',
+    shippingZip: '10115',
+    shippingCity: 'Berlin',
+    shippingCountry: 'DE',
+    type: 'replacement',
+    replacementForOrderId: 'REPLACE_WITH_ORIGINAL_ORDER_ID',
+    reference: 'ERSATZ-1001',
+    note: 'Ersatzlieferung fuer defekten Artikel',
+    items: [{ sku: 'REPLACE_WITH_SKU', quantity: 1, unitPrice: 0 }],
+    dryRun: true,
+  },
   update_order_status: { orderId: 'REPLACE_WITH_ORDER_ID', status: 'processing' },
   update_order_notes: { orderId: 'REPLACE_WITH_ORDER_ID', notes: 'Priority parcel requested by customer' },
   generate_order_delivery_note: { orderId: 'REPLACE_WITH_ORDER_ID' },
@@ -148,7 +161,7 @@ export function GrokConsole({
 You have access to the complete TheOmniStack Grok Bot Connector API.
 
 Your capabilities include:
-1. ORDER MANAGEMENT: Searching orders, checking status, fetching shipping details, updating order status, cancelling orders, and assigning delivery notes.
+1. ORDER MANAGEMENT: Searching orders, creating manual and replacement orders (create_manual_order with automatic stock deduction and invoice/revenue exclusion for replacements), checking status, fetching shipping details, updating order status, cancelling orders, and assigning delivery notes.
 2. BILLING & INVOICING: Issuing GoBD-compliant PDF invoices, retrieving invoice lines, cancelling invoices via credit notes (Storno), recording payments, and batch generating missing invoices.
 3. WAREHOUSE, INVENTORY (WAWI) & MAPPINGS: Listing products, checking inventory, adjusting warehouse stock, triggering marketplace listing imports (About You, Limango, Otto, Amazon, Shopify, etc.) and checking import job status/results, listing unmapped marketplace listings (Otto, Amazon, Shopify, Mirakl, eBay), blocking/unblocking unmapped listings, creating central products directly from unmapped listings, mapping listings to central products, running automated batch mapping via SKU/EAN, and managing product mappings.
 4. PRICING & MULTI-CHANNEL PROMOTIONS: Managing regular prices and reduced promotional prices, performing bulk price updates with dry-run validation, inspecting channel pricing rules (Shopify, OTTO, About You, Amazon, Kaufland, Decathlon, Limango, Secret Sales, etc.), triggering multi-channel or channel-filtered price/inventory synchronizations, and tracking push job status.

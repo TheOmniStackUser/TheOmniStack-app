@@ -6,11 +6,22 @@ import { returnsLog, returnedItems } from '@/db/schema/returns'
 import { customers } from '@/db/schema/customers'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { companies } from '@/db/schema/companies'
-import { eq, and, or, desc, sql, ilike, inArray, gte, lte, ne, isNotNull } from 'drizzle-orm'
+import { eq, and, or, desc, sql, ilike, inArray, gte, lte, ne, isNotNull, not } from 'drizzle-orm'
 import { createInvoiceForOrder, getDefaultSettings, formatDocumentNumber, generateNextStornoNumber, regenerateInvoicePdf } from '@/lib/invoice-service'
 import { executeRefund } from '@/lib/refund-service'
 import { auditLog } from '@/lib/audit'
 import { calculateChannelPrice, getChannelPriceRule } from '@/lib/pricing-rules'
+import { createManualOrderForCompany } from '@/lib/manual-orders'
+import {
+  getOrderNoInvoiceReason,
+  getOrderReplacementDetails,
+  isOrderExcludedFromInvoicing,
+} from '@/lib/orders'
+import {
+  SQL_IS_REPLACEMENT_ORDER,
+  SQL_ORDER_COUNTS_AS_REVENUE,
+  SQL_ORDER_IS_BILLABLE,
+} from '@/lib/order-filters'
 import type { GrokAuthContext } from './auth'
 import {
   describeIntegration,
@@ -185,7 +196,7 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
   {
     name: 'list_orders',
     category: 'orders',
-    description: 'List and search merchant orders with filters for status, marketplace channel, customerName, orderNumber, sku, date range, archived status, free-text search query, and pagination.',
+    description: 'List and search merchant orders with filters for status, marketplace channel, customerName, orderNumber, sku, isReplacement, date range, archived status, free-text search query, and pagination. Includes replacement flag and original order link.',
     parameters: {
       type: 'object',
       properties: {
@@ -197,6 +208,15 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
         marketplace: {
           type: 'string',
           description: 'Filter by marketplace channel (e.g. amazon, otto, shopify, ebay, etsy, kaufland, manual)',
+        },
+        type: {
+          type: 'string',
+          enum: ['manual', 'replacement'],
+          description: 'Filter by order type (e.g. replacement)',
+        },
+        isReplacement: {
+          type: 'boolean',
+          description: 'Filter by whether order is a replacement order (true/false)',
         },
         query: {
           type: 'string',
@@ -244,7 +264,7 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
   {
     name: 'get_order_details',
     category: 'orders',
-    description: 'Retrieve full order details including line items, recipient address, financial totals, tracking numbers, and linked invoice status.',
+    description: 'Retrieve full order details including line items, recipient address, financial totals, tracking numbers, linked invoice status, and replacement metadata/original order link.',
     parameters: {
       type: 'object',
       properties: {
@@ -254,6 +274,56 @@ export const TOOLS_MANIFEST: ToolDefinition[] = [
         },
       },
       required: ['orderId'],
+    },
+  },
+  {
+    name: 'create_manual_order',
+    category: 'orders',
+    description:
+      'Create a manual or replacement order (marketplace: "manual") in status pending / shippingStatus in_preparation, deducting warehouse stock immediately in DB at creation without pushing to any marketplace. For type: "replacement" or 0 EUR orders, marks the order non-invoiceable and excluded from revenue, bookkeeping exports (DATEV/Lexoffice), analytics, and missing-invoice lists, while still allowing delivery notes (Lieferschein) and Hermes/DHL shipping labels.',
+    parameters: {
+      type: 'object',
+      properties: {
+        shippingName: { type: 'string', description: 'Recipient full name' },
+        shippingCompany: { type: 'string', description: 'Optional recipient company name' },
+        shippingStreet: { type: 'string', description: 'Street and house number' },
+        shippingZip: { type: 'string', description: 'Postal code' },
+        shippingCity: { type: 'string', description: 'City' },
+        shippingCountry: { type: 'string', description: 'ISO 2-letter country code (default: "DE")' },
+        shippingPhone: { type: 'string', description: 'Optional recipient phone number' },
+        buyerEmail: { type: 'string', description: 'Optional buyer email address' },
+        buyerName: { type: 'string', description: 'Optional buyer name (defaults to shippingName)' },
+        items: {
+          type: 'array',
+          description: 'Line items to ship (each SKU must exist in catalog; title and taxRate are resolved from product)',
+          items: {
+            type: 'object',
+            properties: {
+              sku: { type: 'string', description: 'Product SKU in catalog' },
+              quantity: { type: 'number', description: 'Quantity to ship (> 0)' },
+              unitPrice: { type: 'number', description: 'Net unit price in EUR (0 allowed; defaults to 0 for replacement orders)' },
+            },
+            required: ['sku', 'quantity'],
+          },
+        },
+        note: { type: 'string', description: 'Optional order notes' },
+        reference: { type: 'string', description: 'Optional custom order reference / number (stored as marketplaceOrderId & orderNumber; idempotent if already present)' },
+        idempotencyKey: { type: 'string', description: 'Optional idempotency key to prevent duplicate creation' },
+        type: {
+          type: 'string',
+          enum: ['manual', 'replacement'],
+          description: 'Order type. Set "replacement" for replacement deliveries (no invoice, excluded from revenue/accounting).',
+        },
+        replacementForOrderId: {
+          type: 'string',
+          description: 'Optional UUID or marketplaceOrderId of the original order being replaced (must exist in same company; adds cross-link & note on original order).',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'If true, validates SKUs, stock availability, original order link, and address, returning planned totals, flags, and stock deduction preview without writing to DB.',
+        },
+      },
+      required: ['shippingName', 'shippingStreet', 'shippingZip', 'shippingCity', 'items'],
     },
   },
   {
@@ -1194,15 +1264,16 @@ export async function executeTool(
       case 'get_analytics_summary': {
         const companyId = ctx.companyId
 
-        // 1. Order stats
+        // 1. Order stats (excludes replacement & 0 EUR orders from sales revenue and sales counts)
         const [ordersStats] = await db
           .select({
-            totalOrders: sql<number>`count(*)::int`,
-            pendingOrders: sql<number>`count(case when ${orders.status} = 'pending' then 1 end)::int`,
-            invoicedOrders: sql<number>`count(case when ${orders.status} = 'invoiced' then 1 end)::int`,
-            shippedOrders: sql<number>`count(case when ${orders.status} = 'shipped' then 1 end)::int`,
-            cancelledOrders: sql<number>`count(case when ${orders.status} = 'cancelled' then 1 end)::int`,
-            totalRevenue: sql<string>`coalesce(sum(case when ${orders.status} != 'cancelled' then ${orders.totalAmount}::numeric else 0 end), 0)::text`,
+            totalOrders: sql<number>`count(case when ${SQL_ORDER_COUNTS_AS_REVENUE} then 1 end)::int`,
+            pendingOrders: sql<number>`count(case when ${orders.status} = 'pending' and ${SQL_ORDER_COUNTS_AS_REVENUE} then 1 end)::int`,
+            invoicedOrders: sql<number>`count(case when ${orders.status} = 'invoiced' and ${SQL_ORDER_COUNTS_AS_REVENUE} then 1 end)::int`,
+            shippedOrders: sql<number>`count(case when ${orders.status} = 'shipped' and ${SQL_ORDER_COUNTS_AS_REVENUE} then 1 end)::int`,
+            cancelledOrders: sql<number>`count(case when ${orders.status} = 'cancelled' and ${SQL_ORDER_COUNTS_AS_REVENUE} then 1 end)::int`,
+            replacementOrders: sql<number>`count(case when ${SQL_IS_REPLACEMENT_ORDER} then 1 end)::int`,
+            totalRevenue: sql<string>`coalesce(sum(case when ${orders.status} != 'cancelled' and ${SQL_ORDER_COUNTS_AS_REVENUE} then ${orders.totalAmount}::numeric else 0 end), 0)::text`,
           })
           .from(orders)
           .where(eq(orders.companyId, companyId))
@@ -1239,6 +1310,7 @@ export async function executeTool(
               invoiced: ordersStats?.invoicedOrders || 0,
               shipped: ordersStats?.shippedOrders || 0,
               cancelled: ordersStats?.cancelledOrders || 0,
+              replacementCount: ordersStats?.replacementOrders || 0,
               totalRevenueEur: Number(ordersStats?.totalRevenue || 0).toFixed(2),
             },
             inventory: {
@@ -1348,8 +1420,13 @@ export async function executeTool(
         if (archivedFilter !== undefined) {
           conditions.push(eq(orders.isArchived, archivedFilter))
         }
+        if (typeof params.isReplacement === 'boolean') {
+          conditions.push(params.isReplacement ? SQL_IS_REPLACEMENT_ORDER : not(SQL_IS_REPLACEMENT_ORDER))
+        } else if (typeof params.type === 'string' && params.type.trim().toLowerCase() === 'replacement') {
+          conditions.push(SQL_IS_REPLACEMENT_ORDER)
+        }
 
-        const orderRecords = await db
+        const rawOrderRecords = await db
           .select({
             id: orders.id,
             marketplace: orders.marketplace,
@@ -1368,6 +1445,8 @@ export async function executeTool(
             trackingNumber: orders.trackingNumber,
             labelUrl: orders.labelUrl,
             invoiceId: orders.invoiceId,
+            notes: orders.notes,
+            rawPayload: orders.rawPayload,
             createdAt: orders.createdAt,
           })
           .from(orders)
@@ -1375,6 +1454,24 @@ export async function executeTool(
           .orderBy(desc(orders.createdAt))
           .limit(limit)
           .offset(offset)
+
+        const orderRecords = rawOrderRecords.map(({ rawPayload, ...rest }) => {
+          const repl = getOrderReplacementDetails({
+            marketplace: rest.marketplace,
+            shippingCountry: rest.shippingCountry,
+            totalAmount: rest.totalAmount,
+            rawPayload,
+          })
+          return {
+            ...rest,
+            orderType: repl.orderType,
+            isReplacement: repl.isReplacement,
+            noInvoice: repl.noInvoice,
+            excludedFromRevenue: repl.excludedFromRevenue,
+            replacementForOrderId: repl.replacementForOrderId,
+            replacementForOrderNumber: repl.replacementForOrderNumber,
+          }
+        })
 
         const [totalCount] = await db
           .select({ count: sql<number>`count(*)::int` })
@@ -1437,6 +1534,7 @@ export async function executeTool(
           linkedInvoice = inv || null
         }
 
+        const repl = getOrderReplacementDetails(order)
         return {
           success: true,
           data: {
@@ -1444,11 +1542,21 @@ export async function executeTool(
               ...order,
               parcelClass: order.parcelClass || null,
               weightKg: order.totalWeight ? Number(order.totalWeight) : null,
+              orderType: repl.orderType,
+              isReplacement: repl.isReplacement,
+              noInvoice: repl.noInvoice,
+              excludedFromRevenue: repl.excludedFromRevenue,
+              replacementForOrderId: repl.replacementForOrderId,
+              replacementForOrderNumber: repl.replacementForOrderNumber,
             },
             items,
             invoice: linkedInvoice,
           },
         }
+      }
+
+      case 'create_manual_order': {
+        return await createManualOrderForCompany(params, ctx)
       }
 
       case 'update_order_status': {
@@ -1543,16 +1651,17 @@ export async function executeTool(
         const companyId = ctx.companyId
         const orderId = params.orderId
 
-        const { pdfBuffer, deliveryNoteNumber } = await getOrGenerateDeliveryNotePdf(orderId, companyId)
+        const { pdfBuffer, deliveryNoteNumber, order: resolvedOrder } = await getOrGenerateDeliveryNotePdf(orderId, companyId)
         const pdfBase64 = pdfBuffer.toString('base64')
         const pdfUrl = `data:application/pdf;base64,${pdfBase64}`
+        const resolvedId = resolvedOrder?.id || orderId
 
         return {
           success: true,
           data: {
-            orderId,
+            orderId: resolvedId,
             deliveryNoteNumber,
-            downloadUrl: `/api/orders/${orderId}/delivery-note`,
+            downloadUrl: `/api/orders/${resolvedId}/delivery-note`,
             pdfBase64,
             pdfUrl,
           },
@@ -1563,17 +1672,18 @@ export async function executeTool(
         const companyId = ctx.companyId
         const orderId = params.orderId
 
-        const { pdfBuffer, deliveryNoteNumber, filename } = await getOrGenerateDeliveryNotePdf(orderId, companyId)
+        const { pdfBuffer, deliveryNoteNumber, filename, order: resolvedOrder } = await getOrGenerateDeliveryNotePdf(orderId, companyId)
         const pdfBase64 = pdfBuffer.toString('base64')
         const pdfUrl = `data:application/pdf;base64,${pdfBase64}`
+        const resolvedId = resolvedOrder?.id || orderId
 
         return {
           success: true,
           data: {
-            orderId,
+            orderId: resolvedId,
             deliveryNoteNumber,
             filename,
-            downloadUrl: `/api/connector/grok/orders/${orderId}/delivery-note/pdf`,
+            downloadUrl: `/api/connector/grok/orders/${resolvedId}/delivery-note/pdf`,
             pdfBase64,
             pdfUrl,
           },
@@ -1700,14 +1810,29 @@ export async function executeTool(
 
       case 'generate_order_invoice': {
         const companyId = ctx.companyId
+        const targetId = params.orderId
+        if (!targetId) return { success: false, error: 'orderId is required.' }
+
+        const orderCondition = isUuid(targetId)
+          ? or(eq(orders.id, targetId), eq(orders.marketplaceOrderId, targetId))
+          : eq(orders.marketplaceOrderId, targetId)
+
         const [order] = await db
           .select()
           .from(orders)
-          .where(and(eq(orders.companyId, companyId), eq(orders.id, params.orderId)))
+          .where(and(eq(orders.companyId, companyId), orderCondition))
           .limit(1)
 
         if (!order) {
-          return { success: false, error: `Order '${params.orderId}' not found.` }
+          return { success: false, error: `Order '${targetId}' not found.` }
+        }
+
+        const noInvoiceReason = getOrderNoInvoiceReason(order)
+        if (noInvoiceReason) {
+          return {
+            success: false,
+            error: noInvoiceReason,
+          }
         }
 
         // If invoice already exists, return existing
@@ -2014,21 +2139,31 @@ export async function executeTool(
         const companyId = ctx.companyId
         const maxCount = Math.min(Math.max(params.maxCount || 20, 1), 100)
 
-        // Find uninvoiced orders
+        // Find billable uninvoiced orders (excludes replacement, noInvoice, 0 EUR, and Amazon CH)
         const pendingOrders = await db
-          .select({ id: orders.id })
+          .select({
+            id: orders.id,
+            marketplace: orders.marketplace,
+            shippingCountry: orders.shippingCountry,
+            totalAmount: orders.totalAmount,
+            rawPayload: orders.rawPayload,
+          })
           .from(orders)
           .where(
             and(
               eq(orders.companyId, companyId),
               ne(orders.status, 'cancelled'),
-              sql`${orders.invoiceId} IS NULL`
+              ne(orders.status, 'draft'),
+              sql`${orders.invoiceId} IS NULL`,
+              SQL_ORDER_IS_BILLABLE
             )
           )
           .limit(maxCount)
 
+        const billableOrders = pendingOrders.filter((ord) => !isOrderExcludedFromInvoicing(ord))
+
         const generated: any[] = []
-        for (const ord of pendingOrders) {
+        for (const ord of billableOrders) {
           try {
             const inv = await createInvoiceForOrder(ord.id, companyId)
             if ('invoiceId' in inv) {
@@ -2042,7 +2177,7 @@ export async function executeTool(
         return {
           success: true,
           data: {
-            totalAttempted: pendingOrders.length,
+            totalAttempted: billableOrders.length,
             generatedCount: generated.length,
             invoices: generated,
           },

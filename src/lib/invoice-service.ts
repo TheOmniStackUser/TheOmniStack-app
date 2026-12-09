@@ -11,7 +11,7 @@ import { uploadDocument, buildInvoiceKey } from '@/lib/storage'
 import { resolveBillingAddress } from '@/lib/order-address'
 import { getOrderDisplayNumber } from '@/lib/order-number'
 import { get2LetterCountryCode } from '@/lib/countries'
-import { isAmazonSwitzerlandOrder, computeReconciledEbayOrderItems } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason, computeReconciledEbayOrderItems } from '@/lib/orders'
 import { computeReconciledShopifyOrderItems, isAuxiliaryOrderItemSku } from '@/lib/shopify-orders'
 import { computeReconciledAmazonOrderItems } from '@/lib/amazon-orders'
 import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
@@ -709,10 +709,13 @@ export async function createInvoiceForOrder(orderId: string, companyId: string, 
   if (!order) throw new Error('Order not found')
   if (order.invoiceId && documentType === 'invoice') return { skipped: true, reason: 'Invoice already exists' }
 
-  // Amazon Switzerland check: No invoices permitted for Amazon orders to Switzerland (all merchants)
-  if ((documentType === 'invoice' || !documentType) && isAmazonSwitzerlandOrder(order)) {
-    console.log(`[InvoiceService] Skipping invoice creation: Amazon Switzerland orders are exempt from seller invoicing (Order ${order.marketplaceOrderId})`)
-    return { skipped: true, reason: 'Für Amazon-Bestellungen in die Schweiz darf keine Rechnung erstellt werden.' }
+  // Replacement, noInvoice, 0 EUR, or Amazon Switzerland orders: do not permit formal invoice creation
+  if ((documentType === 'invoice' || !documentType) && !isCreditNote) {
+    const noInvoiceReason = getOrderNoInvoiceReason(order)
+    if (noInvoiceReason) {
+      console.log(`[InvoiceService] Skipping invoice creation for Order ${order.marketplaceOrderId}: ${noInvoiceReason}`)
+      return { skipped: true, reason: noInvoiceReason }
+    }
   }
 
   // Self-heal stale eBay multi-quantity unit prices before generating PDF or persisting invoice

@@ -14,7 +14,7 @@ import type { DhlConfig } from '@/app/(dashboard)/integrations/dhl-form'
 import { OttoAdapter } from '@/adapters/marketplace/otto'
 import { AboutYouAdapter } from '@/adapters/marketplace/aboutyou'
 import { normalizePostalCode, splitStreet } from '@/lib/postal-codes'
-import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason } from '@/lib/orders'
 import {
   loadDhlContextForCompany,
   fetchPendingDhlOrders,
@@ -53,6 +53,7 @@ async function handlePostShipmentAutoInvoice(params: {
 }) {
   const { carrierLabel, order, companyId, userId, activeIntegrations, isReplacementLabel } = params
   if (isReplacementLabel && order.invoiceId) return
+  if (getOrderNoInvoiceReason(order)) return
 
   const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
   if (!integration) return

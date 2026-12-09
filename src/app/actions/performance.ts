@@ -7,6 +7,7 @@ import { products, productMappings } from '@/db/schema/products'
 import { returnsLog, returnedItems } from '@/db/schema/returns'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { eq, and, ne, gte, lte, sql, inArray } from 'drizzle-orm'
+import { SQL_ORDER_COUNTS_AS_REVENUE } from '@/lib/order-filters'
 import type { 
   PerformanceFilterOptions, 
   PerformanceAnalyticsResponse, 
@@ -155,11 +156,12 @@ export async function getPerformanceAnalytics(filters: PerformanceFilterOptions)
     .from(marketplaceIntegrations)
     .where(and(eq(marketplaceIntegrations.companyId, companyId), eq(marketplaceIntegrations.isActive, true)))
 
-  // 1. Fetch current period orders
+  // 1. Fetch current period orders (excludes replacement & 0 EUR orders)
   const currentOrdersWhere = [
     eq(orders.companyId, companyId),
     eq(orders.isArchived, false),
     ne(orders.status, 'draft'),
+    SQL_ORDER_COUNTS_AS_REVENUE,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${fromDate.toISOString()}`,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) <= ${toDate.toISOString()}`,
   ]
@@ -181,11 +183,12 @@ export async function getPerformanceAnalytics(filters: PerformanceFilterOptions)
     .from(orders)
     .where(and(...currentOrdersWhere))
 
-  // 2. Fetch previous period orders for comparison
+  // 2. Fetch previous period orders for comparison (excludes replacement & 0 EUR orders)
   const previousOrdersWhere = [
     eq(orders.companyId, companyId),
     eq(orders.isArchived, false),
     ne(orders.status, 'draft'),
+    SQL_ORDER_COUNTS_AS_REVENUE,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${previousFromDate.toISOString()}`,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) <= ${previousToDate.toISOString()}`,
   ]
@@ -264,6 +267,7 @@ export async function getPerformanceAnalytics(filters: PerformanceFilterOptions)
     eq(orders.isArchived, false),
     ne(orders.status, 'draft'),
     ne(orders.status, 'cancelled'),
+    SQL_ORDER_COUNTS_AS_REVENUE,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${prevYearFromDate.toISOString()}`,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) <= ${prevYearToDate.toISOString()}`,
   ]
@@ -290,6 +294,7 @@ export async function getPerformanceAnalytics(filters: PerformanceFilterOptions)
     eq(orders.isArchived, false),
     ne(orders.status, 'draft'),
     ne(orders.status, 'cancelled'),
+    SQL_ORDER_COUNTS_AS_REVENUE,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${prevYear2FromDate.toISOString()}`,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) <= ${prevYear2ToDate.toISOString()}`,
   ]
@@ -904,13 +909,14 @@ export async function getProductPerformanceDrilldown(
 
   const selectedMp = filters.marketplace && filters.marketplace !== 'all' ? filters.marketplace : 'all'
 
-  // 2. Fetch order items matching this SKU or any of its mappings in range
+  // 2. Fetch order items matching this SKU or any of its mappings in range (excludes replacement & 0 EUR orders)
   const drilldownItemsWhere = [
     eq(orders.companyId, companyId),
     inArray(orderItems.sku, skuList),
     eq(orders.isArchived, false),
     ne(orders.status, 'draft'),
     ne(orders.status, 'cancelled'),
+    SQL_ORDER_COUNTS_AS_REVENUE,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${fromDate.toISOString()}`,
     sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) <= ${toDate.toISOString()}`
   ]

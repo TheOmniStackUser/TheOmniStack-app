@@ -2,7 +2,7 @@ import { db } from '@/db/client'
 import { orders, orderItems } from '@/db/schema/orders'
 import { companies } from '@/db/schema/companies'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
-import { eq, and, inArray } from 'drizzle-orm'
+import { eq, and, inArray, or } from 'drizzle-orm'
 import { PDFDocument } from 'pdf-lib'
 import React from 'react'
 import { renderToBuffer } from '@react-pdf/renderer'
@@ -38,11 +38,20 @@ export async function getOrGenerateDeliveryNotePdf(
   filename: string
   order: any
 }> {
-  // 1. Fetch Order
+  // 1. Fetch Order (supports UUID or marketplaceOrderId)
+  const isUuid =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)
   const [order] = await db
     .select()
     .from(orders)
-    .where(and(eq(orders.id, orderId), eq(orders.companyId, companyId)))
+    .where(
+      and(
+        eq(orders.companyId, companyId),
+        isUuid
+          ? or(eq(orders.id, orderId), eq(orders.marketplaceOrderId, orderId))
+          : eq(orders.marketplaceOrderId, orderId)
+      )
+    )
     .limit(1)
 
   if (!order) {

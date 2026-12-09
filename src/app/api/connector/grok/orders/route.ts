@@ -13,6 +13,8 @@ export async function GET(req: Request) {
 
   if (searchParams.has('status')) params.status = searchParams.get('status')
   if (searchParams.has('marketplace')) params.marketplace = searchParams.get('marketplace')
+  if (searchParams.has('type')) params.type = searchParams.get('type')
+  if (searchParams.has('isReplacement')) params.isReplacement = searchParams.get('isReplacement') === 'true'
   if (searchParams.has('query')) params.query = searchParams.get('query')
   if (searchParams.has('customerName')) params.customerName = searchParams.get('customerName')
   if (searchParams.has('orderNumber')) params.orderNumber = searchParams.get('orderNumber')

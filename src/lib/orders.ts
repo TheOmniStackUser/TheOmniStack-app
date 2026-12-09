@@ -42,6 +42,158 @@ export function isAmazonSwitzerlandOrder(order: {
  * Returns normalized items + subtotal/tax if a mismatch is mathematically confirmed
  * against rawPayload.pricingSummary.total, otherwise returns null.
  */
+export type OrderLikeForFlags = {
+  marketplace?: string | null
+  shippingCountry?: string | null
+  shipping_country?: string | null
+  recipientCountry?: string | null
+  recipient_country?: string | null
+  totalAmount?: string | number | null
+  total_amount?: string | number | null
+  rawPayload?: unknown
+  raw_payload?: unknown
+}
+
+export type OrderReplacementDetails = {
+  isReplacement: boolean
+  orderType: string
+  noInvoice: boolean
+  excludedFromRevenue: boolean
+  replacementForOrderId: string | null
+  replacementForOrderNumber: string | null
+}
+
+/**
+ * Safely parses `orders.rawPayload` whether it arrives as a JSON object or string.
+ */
+export function parseOrderRawPayload(rawPayload: unknown): Record<string, unknown> | null {
+  if (!rawPayload) return null
+  if (typeof rawPayload === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rawPayload)
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+    } catch {
+      return null
+    }
+  }
+  return typeof rawPayload === 'object' ? (rawPayload as Record<string, unknown>) : null
+}
+
+/**
+ * Extracts normalized replacement / no-invoice / revenue-exclusion metadata from an order.
+ */
+export function getOrderReplacementDetails(
+  order: OrderLikeForFlags | null | undefined
+): OrderReplacementDetails {
+  const raw = parseOrderRawPayload(order?.rawPayload ?? order?.raw_payload)
+  const meta =
+    raw?.manualMetadata && typeof raw.manualMetadata === 'object'
+      ? (raw.manualMetadata as Record<string, unknown>)
+      : null
+
+  const rawType = raw?.orderType ?? meta?.orderType
+  const orderType =
+    typeof rawType === 'string' && rawType.trim() !== ''
+      ? rawType.trim().toLowerCase()
+      : 'standard'
+
+  const isReplacement =
+    raw?.isReplacement === true ||
+    meta?.isReplacement === true ||
+    orderType === 'replacement'
+
+  const rawTotal = order?.totalAmount ?? order?.total_amount
+  const numericTotal =
+    rawTotal !== undefined && rawTotal !== null && String(rawTotal).trim() !== ''
+      ? Number(rawTotal)
+      : null
+  const isZeroOrNegative =
+    numericTotal !== null && Number.isFinite(numericTotal) && numericTotal <= 0
+
+  const noInvoice =
+    isReplacement ||
+    raw?.noInvoice === true ||
+    meta?.noInvoice === true ||
+    isZeroOrNegative
+
+  const excludedFromRevenue =
+    isReplacement ||
+    raw?.excludedFromRevenue === true ||
+    meta?.excludedFromRevenue === true ||
+    isZeroOrNegative
+
+  const replacementForOrderId =
+    (typeof raw?.replacementForOrderId === 'string' && raw.replacementForOrderId) ||
+    (typeof meta?.replacementForOrderId === 'string' && meta.replacementForOrderId) ||
+    null
+
+  const replacementForOrderNumber =
+    (typeof raw?.replacementForOrderNumber === 'string' && raw.replacementForOrderNumber) ||
+    (typeof meta?.replacementForOrderNumber === 'string' && meta.replacementForOrderNumber) ||
+    null
+
+  return {
+    isReplacement,
+    orderType: isReplacement ? 'replacement' : orderType,
+    noInvoice,
+    excludedFromRevenue,
+    replacementForOrderId,
+    replacementForOrderNumber,
+  }
+}
+
+export function isReplacementOrder(order: OrderLikeForFlags | null | undefined): boolean {
+  return getOrderReplacementDetails(order).isReplacement
+}
+
+export function isZeroAmountOrder(order: OrderLikeForFlags | null | undefined): boolean {
+  const rawTotal = order?.totalAmount ?? order?.total_amount
+  if (rawTotal === undefined || rawTotal === null || String(rawTotal).trim() === '') return false
+  const n = Number(rawTotal)
+  return Number.isFinite(n) && n <= 0
+}
+
+/**
+ * Returns a human-readable German/English reason why an order must not receive an invoice,
+ * or null if normal invoicing rules apply.
+ */
+export function getOrderNoInvoiceReason(order: OrderLikeForFlags | null | undefined): string | null {
+  if (!order) return null
+
+  if (isAmazonSwitzerlandOrder(order)) {
+    return 'Für Amazon-Bestellungen in die Schweiz darf keine Rechnung erstellt werden.'
+  }
+
+  const details = getOrderReplacementDetails(order)
+  if (details.isReplacement) {
+    return 'Für Ersatzlieferungen (Replacement Orders) wird keine Rechnung erstellt.'
+  }
+
+  const raw = parseOrderRawPayload(order.rawPayload ?? order.raw_payload)
+  const meta =
+    raw?.manualMetadata && typeof raw.manualMetadata === 'object'
+      ? (raw.manualMetadata as Record<string, unknown>)
+      : null
+  if (raw?.noInvoice === true || meta?.noInvoice === true) {
+    return 'Für diese Bestellung wurde die Rechnungserstellung deaktiviert (noInvoice).'
+  }
+
+  if (isZeroAmountOrder(order)) {
+    return 'Für Bestellungen mit einem Gesamtbetrag von 0,00 EUR wird keine Rechnung erstellt.'
+  }
+
+  return null
+}
+
+export function isOrderExcludedFromInvoicing(order: OrderLikeForFlags | null | undefined): boolean {
+  return getOrderNoInvoiceReason(order) !== null
+}
+
+export function isOrderExcludedFromRevenue(order: OrderLikeForFlags | null | undefined): boolean {
+  if (!order) return false
+  return getOrderReplacementDetails(order).excludedFromRevenue
+}
+
 export function computeReconciledEbayOrderItems<
   T extends {
     id: string

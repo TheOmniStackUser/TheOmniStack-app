@@ -11,7 +11,8 @@ import { generateZugferdXml } from '@/lib/e-invoice'
 import { companies } from '@/db/schema/companies'
 import { invoiceItems, invoiceLogs } from '@/db/schema/invoices'
 import { invoiceTextTemplates } from '@/db/schema/templates'
-import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason } from '@/lib/orders'
+import { SQL_ORDER_IS_BILLABLE } from '@/lib/order-filters'
 
 export async function getInvoiceDownloadUrl(invoiceId: string) {
   const auth = await requireAuth()
@@ -139,19 +140,23 @@ export async function generateMissingInvoicesAction(options: { fetchMarketplace?
       )
     )
 
-  // Find all orders without an invoice
+  // Find all billable orders without an invoice (excludes replacement & 0 EUR orders)
   const ordersWithoutInvoice = await db
-    .select({ 
-      id: orders.id, 
+    .select({
+      id: orders.id,
       marketplaceOrderId: orders.marketplaceOrderId,
       marketplace: orders.marketplace,
-      status: orders.status
+      status: orders.status,
+      shippingCountry: orders.shippingCountry,
+      totalAmount: orders.totalAmount,
+      rawPayload: orders.rawPayload,
     })
     .from(orders)
     .where(
       and(
         eq(orders.companyId, companyId),
-        isNull(orders.invoiceId)
+        isNull(orders.invoiceId),
+        SQL_ORDER_IS_BILLABLE
       )
     )
 
@@ -170,6 +175,10 @@ export async function generateMissingInvoicesAction(options: { fetchMarketplace?
           marketplaceOrderId: order.marketplaceOrderId || '',
           message: 'Für Amazon-Bestellungen in die Schweiz darf keine Rechnung erstellt werden.'
         })
+        continue
+      }
+
+      if (getOrderNoInvoiceReason(order)) {
         continue
       }
 

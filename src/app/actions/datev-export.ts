@@ -3,8 +3,10 @@
 import { requireAuth } from '@/lib/session'
 import { db } from '@/db/client'
 import { invoices } from '@/db/schema/invoices'
-import { eq, and, sql } from 'drizzle-orm'
+import { orders } from '@/db/schema/orders'
+import { eq, and, sql, inArray } from 'drizzle-orm'
 import Papa from 'papaparse'
+import { isOrderExcludedFromRevenue } from '@/lib/orders'
 
 export async function generateDatevExportAction(year: number, month: number) {
   const auth = await requireAuth()
@@ -17,14 +19,40 @@ export async function generateDatevExportAction(year: number, month: number) {
   const nextMonthStr = nextMonth.toString().padStart(2, '0')
   const endDateTime = `${nextMonthYear}-${nextMonthStr}-01T00:00:00.000Z`
 
-  const monthInvoices = await db.query.invoices.findMany({
+  const rawMonthInvoices = await db.query.invoices.findMany({
     where: and(
       eq(invoices.companyId, auth.activeCompanyId),
+      eq(invoices.documentType, 'invoice'),
       eq(invoices.status, 'issued'),
       sql`COALESCE(${invoices.issuedAt}, ${invoices.createdAt}) >= ${startDate}`,
       sql`COALESCE(${invoices.issuedAt}, ${invoices.createdAt}) < ${endDateTime}`
     ),
     orderBy: (invoices, { asc }) => [asc(invoices.invoiceNumber)]
+  })
+
+  const targetIds = Array.from(
+    new Set(
+      rawMonthInvoices
+        .flatMap((inv) => [inv.id, inv.cancelsInvoiceId])
+        .filter((id): id is string => Boolean(id))
+    )
+  )
+  const linkedOrders =
+    targetIds.length > 0
+      ? await db.query.orders.findMany({
+          where: and(
+            eq(orders.companyId, auth.activeCompanyId),
+            inArray(orders.invoiceId, targetIds)
+          ),
+        })
+      : []
+  const orderByInvoiceId = new Map(linkedOrders.map((o) => [o.invoiceId, o]))
+
+  const monthInvoices = rawMonthInvoices.filter((inv) => {
+    const linked = orderByInvoiceId.get(inv.cancelsInvoiceId || inv.id) || orderByInvoiceId.get(inv.id)
+    if (linked && isOrderExcludedFromRevenue(linked)) return false
+    if (!inv.isCreditNote && parseFloat(inv.totalAmount || '0') <= 0) return false
+    return true
   })
 
   if (monthInvoices.length === 0) {

@@ -8,7 +8,7 @@ import { companies } from '@/db/schema/companies'
 import { eq, and, inArray, sql, or, like } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { normalizePostalCode } from '@/lib/postal-codes'
-import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason } from '@/lib/orders'
 
 export async function archiveOrderAction(orderId: string) {
   try {
@@ -357,7 +357,13 @@ export async function generateOrDownloadInvoicesBulkAction(orderIds: string[]) {
         )
       )
 
-    for (const order of candidateOrders) {
+    const billableCandidates = candidateOrders.filter((order) => isAmazonSwitzerlandOrder(order) || !getOrderNoInvoiceReason(order))
+    if (billableCandidates.length === 0) {
+      const firstReason = getOrderNoInvoiceReason(candidateOrders[0]) || 'Für die ausgewählten Bestellungen wird keine Rechnung erstellt.'
+      return { error: firstReason }
+    }
+
+    for (const order of billableCandidates) {
       if (isAmazonSwitzerlandOrder(order)) {
         errorsList.push({ orderNumber: order.marketplaceOrderId, error: 'Für Amazon-Bestellungen in die Schweiz darf keine Rechnung erstellt werden.' })
         errorCount++
@@ -552,7 +558,7 @@ export async function markOrderAsShippedManuallyAction(
         : new Date('2026-05-26T12:00:00Z')
       const isOrderNew = order.createdAt >= thresholdDate
 
-      if (integration?.autoInvoice && isOrderNew && !order.invoiceId && !isAmazonSwitzerlandOrder(order)) {
+      if (integration?.autoInvoice && isOrderNew && !order.invoiceId && !isAmazonSwitzerlandOrder(order) && !getOrderNoInvoiceReason(order)) {
         console.log(`[Manual-Shipment-Action] Auto-generating invoice for order ${order.marketplaceOrderId} during manual shipment...`)
         const { createInvoiceForOrder } = await import('@/lib/invoice-service')
         const invResult = await createInvoiceForOrder(order.id, auth.activeCompanyId)

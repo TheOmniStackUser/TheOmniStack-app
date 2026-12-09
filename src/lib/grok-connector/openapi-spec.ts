@@ -418,7 +418,9 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
               schema: { type: 'string', enum: ['draft', 'pending', 'processing', 'invoiced', 'shipped', 'cancelled', 'later_shipment'] },
               description: 'Filter by order status',
             },
-            { name: 'marketplace', in: 'query', schema: { type: 'string' }, description: 'Filter by marketplace channel (e.g. otto, amazon, shopify, ebay, kaufland)' },
+            { name: 'marketplace', in: 'query', schema: { type: 'string' }, description: 'Filter by marketplace channel (e.g. otto, amazon, shopify, ebay, kaufland, manual)' },
+            { name: 'type', in: 'query', schema: { type: 'string', enum: ['manual', 'replacement'] }, description: 'Filter by order type (e.g. replacement)' },
+            { name: 'isReplacement', in: 'query', schema: { type: 'boolean' }, description: 'Filter replacement orders (true/false)' },
             { name: 'query', in: 'query', schema: { type: 'string' }, description: 'Free-text search across order ID, customer name, email, tracking number, and customer number' },
             { name: 'customerName', in: 'query', schema: { type: 'string' }, description: 'Filter by buyer or shipping customer name (case-insensitive substring match)' },
             { name: 'orderNumber', in: 'query', schema: { type: 'string' }, description: 'Filter by marketplace order number or raw order number fields (orderNumber, order_number, salesOrderId, name)' },
@@ -437,6 +439,66 @@ export function getOpenApiSpec(baseUrl: string = 'https://theomnistack.de') {
             },
             '400': {
               description: 'Invalid query parameters',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardErrorResponse' } } },
+            },
+            '401': { description: 'Unauthorized' },
+          },
+        },
+      },
+      '/api/connector/grok/orders/manual': {
+        post: {
+          summary: 'Create Manual or Replacement Order',
+          description:
+            'Creates a manual order (marketplace: "manual") in status pending and shippingStatus in_preparation, deducting warehouse stock immediately at order creation without pushing updates to any marketplace. For type: "replacement" or 0 EUR orders, marks the order non-invoiceable and excluded from revenue, bookkeeping exports (DATEV/Lexoffice), analytics, and missing-invoice lists while still allowing delivery notes (Lieferschein) and Hermes/DHL shipping labels.',
+          operationId: 'createManualOrder',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['shippingName', 'shippingStreet', 'shippingZip', 'shippingCity', 'items'],
+                  properties: {
+                    shippingName: { type: 'string', description: 'Recipient full name' },
+                    shippingCompany: { type: 'string', description: 'Optional recipient company name' },
+                    shippingStreet: { type: 'string', description: 'Street and house number' },
+                    shippingZip: { type: 'string', description: 'Postal code' },
+                    shippingCity: { type: 'string', description: 'City' },
+                    shippingCountry: { type: 'string', default: 'DE', description: 'ISO 2-letter country code (default: DE)' },
+                    shippingPhone: { type: 'string', description: 'Optional recipient phone number' },
+                    buyerEmail: { type: 'string', description: 'Optional buyer email address' },
+                    buyerName: { type: 'string', description: 'Optional buyer name (defaults to shippingName)' },
+                    items: {
+                      type: 'array',
+                      description: 'Line items referencing existing catalog SKUs (title & taxRate are resolved by SKU)',
+                      items: {
+                        type: 'object',
+                        required: ['sku', 'quantity'],
+                        properties: {
+                          sku: { type: 'string', description: 'Product SKU' },
+                          quantity: { type: 'number', description: 'Positive quantity' },
+                          unitPrice: { type: 'number', description: 'Net unit price in EUR (0 allowed; defaults to 0 for replacement orders)' },
+                        },
+                      },
+                    },
+                    note: { type: 'string', description: 'Optional order note' },
+                    reference: { type: 'string', description: 'Optional order reference / number (idempotent if already exists)' },
+                    idempotencyKey: { type: 'string', description: 'Optional idempotency key' },
+                    type: { type: 'string', enum: ['manual', 'replacement'], description: 'Set "replacement" for free replacement shipments' },
+                    replacementForOrderId: { type: 'string', description: 'Optional UUID or marketplaceOrderId of original order (must belong to same company)' },
+                    dryRun: { type: 'boolean', description: 'Validate SKUs, stock, original order link, and address without writing anything' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Created or idempotently reused manual order (or dry-run preview)',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardSuccessResponse' } } },
+            },
+            '400': {
+              description: 'Validation error (unknown SKU, missing address, missing original order)',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/StandardErrorResponse' } } },
             },
             '401': { description: 'Unauthorized' },

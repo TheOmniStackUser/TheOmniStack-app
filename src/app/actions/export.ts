@@ -5,6 +5,7 @@ import { invoices } from '@/db/schema/invoices'
 import { orders } from '@/db/schema/orders'
 import { eq, and, gte, lte, sql, inArray, ne } from 'drizzle-orm'
 import { requireAuth } from '@/lib/session'
+import { isOrderExcludedFromRevenue } from '@/lib/orders'
 
 export async function exportInvoiceJournalAction(filters: {
   fromDate?: string
@@ -58,11 +59,14 @@ export async function exportInvoiceJournalAction(filters: {
 
   const orderMap = new Map(linkedOrders.map(o => [o.invoiceId, o]))
 
-  // Filter by marketplace if needed
+  // Filter out excluded replacement / 0 EUR orders and filter by marketplace if needed
   const filteredResults = results.filter(r => {
-    if (!filters.marketplace || filters.marketplace === 'all') return true
     const targetId = r.cancelsInvoiceId || r.id
-    const order = orderMap.get(targetId)
+    const order = orderMap.get(targetId) || orderMap.get(r.id)
+    if (order && isOrderExcludedFromRevenue(order)) return false
+    if (!r.isCreditNote && parseFloat(r.totalAmount || '0') <= 0) return false
+
+    if (!filters.marketplace || filters.marketplace === 'all') return true
     if (!order) return false
     const orderMp = (order.marketplace || 'manual').toLowerCase()
     const targetMp = filters.marketplace.toLowerCase()

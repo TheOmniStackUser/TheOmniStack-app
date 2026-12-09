@@ -8,6 +8,7 @@ import { invoices } from '@/db/schema/invoices'
 import { SyncButton } from './sync-button'
 import Link from 'next/link'
 import { calculateOrderRefundStats } from '@/lib/order-refunds'
+import { SQL_ORDER_COUNTS_AS_REVENUE, SQL_INVOICE_IS_REVENUE_ELIGIBLE } from '@/lib/order-filters'
 
 function getMarketplaceName(id: string) {
   if (!id) return 'Unbekannt'
@@ -65,7 +66,8 @@ export default async function DashboardPage() {
       and(
         eq(orders.companyId, auth.activeCompanyId),
         eq(orders.isArchived, false),
-        ne(orders.status, 'draft')
+        ne(orders.status, 'draft'),
+        SQL_ORDER_COUNTS_AS_REVENUE
       )
     )
 
@@ -79,6 +81,7 @@ export default async function DashboardPage() {
         eq(orders.companyId, auth.activeCompanyId),
         eq(orders.isArchived, false),
         ne(orders.status, 'draft'),
+        SQL_ORDER_COUNTS_AS_REVENUE,
         sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${startOfMonth.toISOString()}`
       )
     )
@@ -98,7 +101,7 @@ export default async function DashboardPage() {
     )
     .groupBy(orders.status)
 
-  // Marketplace stats
+  // Marketplace stats (sales orders only — excludes replacement & 0 EUR orders)
   const marketplaceStatsPromise = db
     .select({
       marketplace: orders.marketplace,
@@ -111,6 +114,7 @@ export default async function DashboardPage() {
       and(
         eq(orders.companyId, auth.activeCompanyId),
         eq(orders.isArchived, false),
+        SQL_ORDER_COUNTS_AS_REVENUE,
         sql`coalesce(${orders.marketplacePurchaseDate}, ${orders.createdAt}) >= ${startOfYear.toISOString()}`
       )
     )
@@ -131,7 +135,8 @@ export default async function DashboardPage() {
       and(
         eq(invoices.companyId, auth.activeCompanyId),
         eq(invoices.documentType, 'invoice'),
-        ne(invoices.status, 'draft')
+        ne(invoices.status, 'draft'),
+        SQL_INVOICE_IS_REVENUE_ELIGIBLE
       )
     )
 
@@ -149,6 +154,7 @@ export default async function DashboardPage() {
         eq(invoices.status, 'issued'),
         eq(invoices.isCreditNote, false),
         isNull(invoices.paidAt),
+        SQL_INVOICE_IS_REVENUE_ELIGIBLE,
         or(
           isNull(orders.marketplace),
           eq(orders.marketplace, 'manual')
@@ -171,6 +177,7 @@ export default async function DashboardPage() {
         eq(invoices.isCreditNote, false),
         isNull(invoices.paidAt),
         lt(invoices.dueAt, now),
+        SQL_INVOICE_IS_REVENUE_ELIGIBLE,
         or(
           isNull(orders.marketplace),
           eq(orders.marketplace, 'manual')

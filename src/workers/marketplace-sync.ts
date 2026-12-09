@@ -33,7 +33,8 @@ import { EtsyAdapter } from '@/adapters/marketplace/etsy'
 import type { NormalizedOrder, MarketplaceAdapter } from '@/adapters/marketplace/base'
 import { createInvoiceForOrder, formatDocumentNumber, getDefaultSettings, extractPaymentInfo } from '@/lib/invoice-service'
 import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
-import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason } from '@/lib/orders'
+import { SQL_ORDER_IS_BILLABLE } from '@/lib/order-filters'
 import { formatMarketplaceName } from '@/lib/marketplaces'
 import { get2LetterCountryCode } from '@/lib/countries'
 import { normalizePostalCode } from '@/lib/postal-codes'
@@ -717,6 +718,7 @@ export async function syncShippedOrdersInvoices(
                 inArray(orders.status, ['pending', 'processing']),
                 isNull(orders.invoiceId),
                 eq(orders.isArchived, false),
+                SQL_ORDER_IS_BILLABLE,
                 gte(orders.createdAt, windowStartDate),
                 specificOrderId ? eq(orders.id, specificOrderId) : undefined
               )
@@ -760,22 +762,20 @@ export async function syncShippedOrdersInvoices(
           eq(orders.status, 'shipped'),
           isNull(orders.invoiceId),
           eq(orders.isArchived, false),
+          SQL_ORDER_IS_BILLABLE,
           gte(orders.createdAt, windowStartDate),
           specificOrderId ? eq(orders.id, specificOrderId) : undefined
         ),
         with: {
           items: true
         },
-        columns: {
-          rawPayload: false
-        },
         limit: 200
       })
 
-      // Amazon Switzerland: Sellers must never create or download invoices for Swiss orders
-      let effectiveCandidateOrders = candidateOrders
+      // Amazon Switzerland & non-billable (replacement / 0 EUR) orders: skip invoicing
+      let effectiveCandidateOrders = candidateOrders.filter(o => !getOrderNoInvoiceReason(o))
       if (integration.type === 'amazon') {
-        effectiveCandidateOrders = candidateOrders.filter(o => !isAmazonSwitzerlandOrder(o))
+        effectiveCandidateOrders = effectiveCandidateOrders.filter(o => !isAmazonSwitzerlandOrder(o))
       }
 
       if (effectiveCandidateOrders.length === 0) {
@@ -820,8 +820,8 @@ export async function syncShippedOrdersInvoices(
       }
 
       for (const order of filteredCandidateOrders) {
-        if (isAmazonSwitzerlandOrder(order)) {
-          console.log(`[Worker] Skipping invoice for Amazon CH order ${order.marketplaceOrderId}`)
+        if (isAmazonSwitzerlandOrder(order) || getOrderNoInvoiceReason(order)) {
+          console.log(`[Worker] Skipping invoice for excluded/Amazon CH order ${order.marketplaceOrderId}`)
           continue
         }
         try {

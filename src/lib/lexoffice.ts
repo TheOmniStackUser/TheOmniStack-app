@@ -1,8 +1,10 @@
 import { db } from '@/db/client'
 import { companies, Company } from '@/db/schema/companies'
 import { invoices, invoiceItems, Invoice, InvoiceItem } from '@/db/schema/invoices'
-import { eq } from 'drizzle-orm'
+import { orders } from '@/db/schema/orders'
+import { and, eq } from 'drizzle-orm'
 import { getDocumentUrl } from '@/lib/storage'
+import { isOrderExcludedFromRevenue } from '@/lib/orders'
 
 const LEXOFFICE_API_URL = 'https://api.lexoffice.io/v1'
 
@@ -94,6 +96,21 @@ export async function exportInvoiceToLexoffice(invoiceId: string, companyId: str
 
   if (!invoiceRecord) {
     throw new Error(`Invoice not found: ${invoiceId}`)
+  }
+
+  const linkedOrder = await db.query.orders.findFirst({
+    where: and(
+      eq(orders.companyId, companyId),
+      eq(orders.invoiceId, invoiceRecord.cancelsInvoiceId || invoiceRecord.id)
+    ),
+  })
+  if (
+    (linkedOrder && isOrderExcludedFromRevenue(linkedOrder)) ||
+    (!invoiceRecord.isCreditNote && parseFloat(invoiceRecord.totalAmount || '0') <= 0)
+  ) {
+    throw new Error(
+      `Invoice ${invoiceRecord.invoiceNumber} belongs to a replacement or zero-value order and is excluded from Lexoffice bookkeeping export.`
+    )
   }
 
   if (!invoiceRecord.pdfStorageKey) {

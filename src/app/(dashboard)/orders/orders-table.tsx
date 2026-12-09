@@ -21,7 +21,7 @@ import { resolveBillingAddress } from '@/lib/order-address'
 import { getMarketplaceShippingInfo } from '@/lib/order-dates'
 import { getOrderDisplayNumber } from '@/lib/order-number'
 import { calculateOrderRefundStats, allocateRefundsToOrderItems } from '@/lib/order-refunds'
-import { isAmazonSwitzerlandOrder } from '@/lib/orders'
+import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason, getOrderReplacementDetails } from '@/lib/orders'
 
 export type OrderWithItems = Order & { items: OrderItem[], returns?: any[], invoice?: (Invoice & { logs?: InvoiceLog[] }) | null }
 
@@ -353,15 +353,23 @@ const renderOrderProgress = (order: OrderWithItems, customMiraklIntegrations: an
 
   // 4. Invoice (Rechnung)
   const isAmazonCH = isAmazonSwitzerlandOrder(order)
+  const noInvoiceReason = !states.invoice ? getOrderNoInvoiceReason(order) : null
+  const replDetails = getOrderReplacementDetails(order)
   const invoiceNumber = order.invoice?.invoiceNumber
   const invoiceDate = order.invoice?.issuedAt || order.invoice?.createdAt
   const invoiceDateStr = invoiceDate ? format(new Date(invoiceDate), 'dd.MM.yyyy', { locale: de }) : ''
   const invoiceTooltipTitle = states.invoice 
     ? "Rechnung erstellt" 
-    : (isAmazonCH ? "Keine Rechnung erforderlich" : "Rechnung ausstehend")
+    : (noInvoiceReason ? "Keine Rechnung erforderlich" : "Rechnung ausstehend")
   const invoiceTooltipSubtitle = states.invoice 
     ? `Nr. ${invoiceNumber} vom ${invoiceDateStr}` 
-    : (isAmazonCH ? "Amazon Schweiz (Amazon VCS / Facilitator)" : "Rechnung fehlt")
+    : (isAmazonCH
+        ? "Amazon Schweiz (Amazon VCS / Facilitator)"
+        : replDetails.isReplacement
+          ? "Ersatzlieferung (ohne Berechnung)"
+          : noInvoiceReason
+            ? "0,00 € Bestellung (ohne Rechnung)"
+            : "Rechnung fehlt")
 
   // 5. Shipping Label (Versandlabel)
   const labelTooltipTitle = states.label ? "Versandlabel erstellt" : "Kein Versandlabel"
@@ -2104,8 +2112,16 @@ const filteredOrders = orders;
   }
 
   const handleBulkGenerateInvoices = async () => {
-    const ids = orders.filter(o => selectedIds.has(o.id) && !o.invoiceId).map(o => o.id)
-    if (ids.length === 0) return
+    const selectedOrders = orders.filter(o => selectedIds.has(o.id) && !o.invoiceId)
+    const ids = selectedOrders
+      .filter(o => !getOrderNoInvoiceReason(o))
+      .map(o => o.id)
+    if (ids.length === 0) {
+      if (selectedOrders.length > 0) {
+        showToast(getOrderNoInvoiceReason(selectedOrders[0]) || 'Für die ausgewählten Bestellungen wird keine Rechnung erstellt.', 'error')
+      }
+      return
+    }
 
     setIsGeneratingInvoices(true)
     try {
@@ -2150,8 +2166,8 @@ const filteredOrders = orders;
   // Count selected orders that are not shipped
   const selectedUnshippedCount = selectedVisibleOrders.filter(o => o.status !== 'shipped').length
 
-  // Count selected orders that do not have an invoice yet
-  const selectedWithoutInvoice = selectedVisibleOrders.filter(o => !o.invoiceId).length
+  // Count selected orders that do not have an invoice yet (and are billable)
+  const selectedWithoutInvoice = selectedVisibleOrders.filter(o => !o.invoiceId && !getOrderNoInvoiceReason(o)).length
 
   // Count selected orders with failed marketplace confirmation
   const selectedFailedConfirmationCount = selectedVisibleOrders.filter(o => o.marketplaceConfirmationStatus === 'failed').length
@@ -3159,7 +3175,7 @@ const filteredOrders = orders;
                               )}
 
                               {/* 3. Rechnung generieren / abrufen */}
-                              {!order.invoiceId ? (
+                              {!order.invoiceId && !getOrderNoInvoiceReason(order) ? (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3176,7 +3192,7 @@ const filteredOrders = orders;
                               ) : (
                                 <span className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-slate-400 bg-slate-50/30 cursor-not-allowed select-none whitespace-nowrap">
                                   <svg className="w-4 h-4 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
-                                  Rechnung bereits vorhanden
+                                  {order.invoiceId ? 'Rechnung bereits vorhanden' : 'Keine Rechnung erforderlich'}
                                 </span>
                               )}
 
@@ -3576,6 +3592,22 @@ const filteredOrders = orders;
                                 <div>
                                   <span className="font-medium">{process.env.NEXT_PUBLIC_APP_VARIANT === 'craft' ? 'Auftragsdatum' : 'Bestelldatum'}:</span> <span className="text-gray-500">{formattedBestellDate}</span>
                                 </div>
+                                {(() => {
+                                  const repl = getOrderReplacementDetails(order)
+                                  if (!repl.isReplacement) return null
+                                  return (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-xs">
+                                        Ersatzlieferung (ohne Rechnung/Umsatz)
+                                      </span>
+                                      {(repl.replacementForOrderNumber || repl.replacementForOrderId) && (
+                                        <span className="text-xs text-gray-500">
+                                          für Bestellung {repl.replacementForOrderNumber || repl.replacementForOrderId}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )
+                                })()}
                                 {order.status === 'later_shipment' ? (
                                   <div className="flex items-center gap-2">
                                     <span className="font-medium text-purple-900">Geplanter Versand:</span>

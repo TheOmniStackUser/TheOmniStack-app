@@ -165,14 +165,14 @@ export async function confirmMarketplaceShipment(
 
     // Auto-generate invoice if enabled on this marketplace integration
     try {
-      const { isAmazonSwitzerlandOrder } = await import('@/lib/orders')
+      const { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason } = await import('@/lib/orders')
       const autoInvoiceEnabledAt = (integration?.metadata as any)?.autoInvoiceEnabledAt
       const thresholdDate = autoInvoiceEnabledAt
         ? new Date(autoInvoiceEnabledAt)
         : new Date('2026-05-26T12:00:00Z')
       const isOrderNew = order.createdAt >= thresholdDate
 
-      if (integration?.autoInvoice && isOrderNew && !isAmazonSwitzerlandOrder(order)) {
+      if (integration?.autoInvoice && isOrderNew && !isAmazonSwitzerlandOrder(order) && !getOrderNoInvoiceReason(order)) {
         const { createInvoiceForOrder } = await import('@/lib/invoice-service')
         const invResult = await createInvoiceForOrder(order.id, companyId)
         if (invResult && 'pdfBuffer' in invResult && integration.uploadInvoice) {
