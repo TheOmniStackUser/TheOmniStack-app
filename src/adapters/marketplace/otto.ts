@@ -1096,16 +1096,20 @@ export class OttoAdapter implements MarketplaceAdapter {
   async updateListings(
     companyId: string, 
     updates: { sku: string; marketplaceProductId?: string; stock?: number; price?: number; reducedPrice?: number; msrp?: number; fallbackPrice?: number; saleStartDate?: Date | null; saleEndDate?: Date | null; gpsrDetails?: any; }[]
-  ): Promise<void> {
+  ): Promise<{ failures: { sku: string; error: string }[] } | void> {
     if (!updates || updates.length === 0) return
+
+    const failures: { sku: string; error: string }[] = []
 
     try {
       const accessToken = await this.getAccessToken()
 
-      const stockUpdates = updates.filter(u => u.stock !== undefined).map(u => ({
-        sku: u.sku,
-        quantity: u.stock
-      }))
+      const stockUpdates = updates
+        .filter(u => u.stock !== undefined && Number.isFinite(u.stock))
+        .map(u => ({
+          sku: u.sku,
+          quantity: Math.max(0, Math.round(u.stock!))
+        }))
 
       if (stockUpdates.length > 0) {
         const chunkSize = 150
@@ -1122,10 +1126,53 @@ export class OttoAdapter implements MarketplaceAdapter {
             body: JSON.stringify(chunk)
           })
 
+          const responseText = await qRes.text()
+
           if (!qRes.ok) {
-            const errText = await qRes.text()
-            console.error(`[OttoAdapter] Update quantities failed: ${errText}`)
-            throw new Error(`Otto API Fehler beim Bestandsabgleich: ${qRes.status} - ${errText}`)
+            console.error(`[OttoAdapter] Update quantities failed: ${qRes.status} - ${responseText}`)
+            throw new Error(`Otto API Fehler beim Bestandsabgleich: ${qRes.status} - ${responseText}`)
+          }
+
+          // Otto returns HTTP 207 Multi-Status (which has qRes.ok === true) when some SKUs in a batch fail
+          if (qRes.status === 207 || responseText.includes('"errors"')) {
+            try {
+              const parsed = JSON.parse(responseText)
+              const errorList: any[] = Array.isArray(parsed?.errors)
+                ? parsed.errors
+                : Array.isArray(parsed)
+                  ? parsed.filter((item: any) => item?.errors || (typeof item?.status === 'number' && item.status >= 400))
+                  : []
+
+              for (const errItem of errorList) {
+                const failedSku =
+                  errItem?.sku ||
+                  errItem?.path?.match(/sku=([^,\s]+)/)?.[1] ||
+                  (chunk.length === 1 ? chunk[0].sku : 'UNKNOWN')
+                const errMsg =
+                  errItem?.detail ||
+                  errItem?.message ||
+                  errItem?.title ||
+                  errItem?.error ||
+                  JSON.stringify(errItem)
+                console.error(`[OttoAdapter] Partial quantity update failure for SKU ${failedSku}: ${errMsg}`)
+                failures.push({ sku: String(failedSku), error: String(errMsg) })
+              }
+
+              // If 207 was returned without a recognized errors array, surface the raw body so it isn't silently dropped
+              if (qRes.status === 207 && errorList.length === 0) {
+                console.error(`[OttoAdapter] Otto returned 207 Multi-Status with unrecognized body: ${responseText}`)
+                for (const item of chunk) {
+                  failures.push({ sku: item.sku, error: `Otto 207 Multi-Status: ${responseText.slice(0, 300)}` })
+                }
+              }
+            } catch {
+              if (qRes.status === 207) {
+                console.error(`[OttoAdapter] Otto returned 207 Multi-Status with non-JSON body: ${responseText}`)
+                for (const item of chunk) {
+                  failures.push({ sku: item.sku, error: `Otto 207 Multi-Status: ${responseText.slice(0, 300)}` })
+                }
+              }
+            }
           }
         }
       }
@@ -1312,7 +1359,10 @@ export class OttoAdapter implements MarketplaceAdapter {
         }
       }
 
-      console.log(`[OttoAdapter] Listings successfully updated.`)
+      console.log(`[OttoAdapter] Listings updated (${failures.length} partial failures).`)
+      if (failures.length > 0) {
+        return { failures }
+      }
     } catch (error) {
       console.error(`[OttoAdapter] Error updating listings:`, error)
       throw error

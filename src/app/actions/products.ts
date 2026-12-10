@@ -688,19 +688,21 @@ export async function mapUnmappedProductToExisting(unmappedProductId: string, pr
   // Trigger marketplace sync so the newly mapped marketplace product gets the central stock
   if (central.currentStock !== null) {
     const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-    // We use `after` so we don't block the UI response
-    import('next/server').then(({ after }) => {
-      after(async () => {
-        try {
-          await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
-            sku: central.sku,
-            stock: parseInt(central.currentStock?.toString() || '0', 10)
-          }])
-        } catch (e) {
-          console.error('[mapUnmappedProduct] Failed to push stock updates', e)
-        }
-      })
-    }).catch(console.error)
+    const runPush = async () => {
+      try {
+        await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
+          sku: central.sku,
+          stock: parseInt(central.currentStock?.toString() || '0', 10)
+        }])
+      } catch (e) {
+        console.error('[mapUnmappedProduct] Failed to push stock updates', e)
+      }
+    }
+    try {
+      after(runPush)
+    } catch {
+      runPush().catch(console.error)
+    }
   }
 
   revalidatePath('/products')
@@ -792,20 +794,22 @@ export async function updateProductStockInline(productId: string, newStock: numb
 
   // Trigger sync in the background so the UI doesn't hang
   const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-  import('next/server').then(({ after }) => {
-    after(async () => {
-      try {
-        await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
-          sku: product.sku,
-          stock: safeStock
-        }])
-      } catch (error) {
-        console.error('[updateProductStockInline] Background sync failed:', error)
-      }
-    })
-  }).catch(console.error)
+  const runPush = async () => {
+    try {
+      await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
+        sku: product.sku,
+        stock: safeStock
+      }])
+    } catch (error) {
+      console.error('[updateProductStockInline] Background sync failed:', error)
+    }
+  }
+  try {
+    after(runPush)
+  } catch {
+    runPush().catch(console.error)
+  }
 
-  const { revalidatePath } = await import('next/cache')
   revalidatePath('/products')
 
   return { success: true }
@@ -828,20 +832,22 @@ export async function updateProductPriceInline(productId: string, newPrice: numb
 
   // Trigger sync in the background so the UI doesn't hang
   const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-  import('next/server').then(({ after }) => {
-    after(async () => {
-      try {
-        await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
-          sku: product.sku,
-          price: newPrice
-        }])
-      } catch (error) {
-        console.error('[updateProductPriceInline] Background sync failed:', error)
-      }
-    })
-  }).catch(console.error)
+  const runPush = async () => {
+    try {
+      await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
+        sku: product.sku,
+        price: newPrice
+      }])
+    } catch (error) {
+      console.error('[updateProductPriceInline] Background sync failed:', error)
+    }
+  }
+  try {
+    after(runPush)
+  } catch {
+    runPush().catch(console.error)
+  }
 
-  const { revalidatePath } = await import('next/cache')
   revalidatePath('/products')
   revalidatePath('/products/inventory')
 
@@ -1189,15 +1195,18 @@ export async function bulkAutoMapProducts(mappings: { unmappedId: string, matche
   // Trigger sync
   if (stockUpdates.length > 0) {
     const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-    import('next/server').then(({ after }) => {
-      after(async () => {
-        try {
-          await pushUpdatesToMarketplaces(auth.activeCompanyId, stockUpdates)
-        } catch (e) {
-          console.error('[bulkAutoMapProducts] Failed to push stock updates', e)
-        }
-      })
-    }).catch(console.error)
+    const runPush = async () => {
+      try {
+        await pushUpdatesToMarketplaces(auth.activeCompanyId, stockUpdates)
+      } catch (e) {
+        console.error('[bulkAutoMapProducts] Failed to push stock updates', e)
+      }
+    }
+    try {
+      after(runPush)
+    } catch {
+      runPush().catch(console.error)
+    }
   }
   
   revalidatePath('/products')
@@ -1454,27 +1463,29 @@ if (newSaleStartDate !== undefined) {
 
   if (hasMarketplaceChanges) {
     const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-    import('next/server').then(({ after }) => {
-      after(async () => {
-        try {
-          const syncPayload = selectedProducts.map(p => ({
-            sku: p.sku,
-            stock: safeStock,
-            price: safePrice,
-            reducedPrice: safeReducedPrice,
-            msrp: safeMsrp,
-            saleStartDate: newSaleStartDate,
-            saleEndDate: newSaleEndDate
-          }))
-          await pushUpdatesToMarketplaces(auth.activeCompanyId, syncPayload)
-        } catch (error) {
-          console.error('[bulkUpdateStockAndPrice] Background sync failed:', error)
-        }
-      })
-    }).catch(console.error)
+    const runPush = async () => {
+      try {
+        const syncPayload = selectedProducts.map(p => ({
+          sku: p.sku,
+          stock: safeStock,
+          price: safePrice,
+          reducedPrice: safeReducedPrice,
+          msrp: safeMsrp,
+          saleStartDate: newSaleStartDate,
+          saleEndDate: newSaleEndDate
+        }))
+        await pushUpdatesToMarketplaces(auth.activeCompanyId, syncPayload)
+      } catch (error) {
+        console.error('[bulkUpdateStockAndPrice] Background sync failed:', error)
+      }
+    }
+    try {
+      after(runPush)
+    } catch {
+      runPush().catch(console.error)
+    }
   }
 
-  const { revalidatePath } = await import('next/cache')
   revalidatePath('/products')
   revalidatePath('/products/inventory')
 
@@ -1550,21 +1561,21 @@ export async function mergeProductsAction(masterId: string, sourceId: string) {
 
     // Background sync to marketplaces if stock was updated
     if (masterSku) {
+      const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
+      const runPush = async () => {
+        try {
+          await pushUpdatesToMarketplaces(companyId, [{
+            sku: masterSku,
+            stock: finalMasterStock,
+          }])
+        } catch (syncErr) {
+          console.error('[mergeProductsAction] Background sync failed:', syncErr)
+        }
+      }
       try {
-        const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-        const { after } = await import('next/server')
-        after(async () => {
-          try {
-            await pushUpdatesToMarketplaces(companyId, [{
-              sku: masterSku,
-              stock: finalMasterStock,
-            }])
-          } catch (syncErr) {
-            console.error('[mergeProductsAction] Background sync failed:', syncErr)
-          }
-        })
+        after(runPush)
       } catch {
-        // after() might not be available in non-server-action context, ignore
+        runPush().catch(console.error)
       }
     }
     
@@ -1754,18 +1765,21 @@ export async function toggleProductPreorder(productId: string, isPreorder: boole
 
   // Trigger sync in the background so all marketplaces get the adjusted stock immediately
   const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-  import('next/server').then(({ after }) => {
-    after(async () => {
-      try {
-        await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
-          sku: product.sku,
-          stock: Math.max(0, parseInt(product.currentStock || '0', 10))
-        }])
-      } catch (error) {
-        console.error('[toggleProductPreorder] Background sync failed:', error)
-      }
-    })
-  }).catch(console.error)
+  const runPush = async () => {
+    try {
+      await pushUpdatesToMarketplaces(auth.activeCompanyId, [{
+        sku: product.sku,
+        stock: Math.max(0, parseInt(product.currentStock || '0', 10))
+      }])
+    } catch (error) {
+      console.error('[toggleProductPreorder] Background sync failed:', error)
+    }
+  }
+  try {
+    after(runPush)
+  } catch {
+    runPush().catch(console.error)
+  }
 
   revalidatePath('/products')
   revalidatePath(`/products/${productId}`)
@@ -1796,19 +1810,22 @@ export async function bulkToggleProductPreorder(productIds: string[], isPreorder
 
   // Push updates for all affected products
   const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-  import('next/server').then(({ after }) => {
-    after(async () => {
-      try {
-        const updates = affectedProducts.map(p => ({
-          sku: p.sku,
-          stock: Math.max(0, parseInt(p.currentStock || '0', 10))
-        }))
-        await pushUpdatesToMarketplaces(auth.activeCompanyId, updates)
-      } catch (error) {
-        console.error('[bulkToggleProductPreorder] Background sync failed:', error)
-      }
-    })
-  }).catch(console.error)
+  const runPush = async () => {
+    try {
+      const updates = affectedProducts.map(p => ({
+        sku: p.sku,
+        stock: Math.max(0, parseInt(p.currentStock || '0', 10))
+      }))
+      await pushUpdatesToMarketplaces(auth.activeCompanyId, updates)
+    } catch (error) {
+      console.error('[bulkToggleProductPreorder] Background sync failed:', error)
+    }
+  }
+  try {
+    after(runPush)
+  } catch {
+    runPush().catch(console.error)
+  }
 
   revalidatePath('/products')
 
@@ -1877,24 +1894,27 @@ export async function savePreorderMarketplaceConfig(
 
     if (preorderProducts.length > 0) {
       const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-      import('next/server').then(({ after }) => {
-        after(async () => {
-          try {
-            const updates = preorderProducts.map(p => ({
-              sku: p.sku,
-              stock: Math.max(0, parseInt(p.currentStock || '0', 10)),
-              price: p.price ? parseFloat(p.price) : undefined,
-              reducedPrice: p.reducedPrice ? parseFloat(p.reducedPrice) : undefined,
-              msrp: p.msrp ? parseFloat(p.msrp) : undefined,
-              saleStartDate: p.saleStartDate,
-              saleEndDate: p.saleEndDate
-            }))
-            await pushUpdatesToMarketplaces(auth.activeCompanyId, updates)
-          } catch (error) {
-            console.error('[savePreorderMarketplaceConfig] Sync failed:', error)
-          }
-        })
-      }).catch(console.error)
+      const runPush = async () => {
+        try {
+          const updates = preorderProducts.map(p => ({
+            sku: p.sku,
+            stock: Math.max(0, parseInt(p.currentStock || '0', 10)),
+            price: p.price ? parseFloat(p.price) : undefined,
+            reducedPrice: p.reducedPrice ? parseFloat(p.reducedPrice) : undefined,
+            msrp: p.msrp ? parseFloat(p.msrp) : undefined,
+            saleStartDate: p.saleStartDate,
+            saleEndDate: p.saleEndDate
+          }))
+          await pushUpdatesToMarketplaces(auth.activeCompanyId, updates)
+        } catch (error) {
+          console.error('[savePreorderMarketplaceConfig] Sync failed:', error)
+        }
+      }
+      try {
+        after(runPush)
+      } catch {
+        runPush().catch(console.error)
+      }
     }
   }
 

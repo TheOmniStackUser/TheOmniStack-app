@@ -8,6 +8,7 @@ import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { eq, and, inArray } from 'drizzle-orm'
 import Papa from 'papaparse'
 import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
 import { generateExcelBuffer, parseExcelBuffer, decodeExcelString, ExcelColumnDef } from '@/lib/excel'
 
 function formatMarketplaceLabel(mp: string): string {
@@ -636,17 +637,18 @@ export async function applyInventoryUpdatesAction(payload: {
 
   if (stockUpdatesForSync.length > 0) {
     const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
-    import('next/server')
-      .then(({ after }) => {
-        after(async () => {
-          try {
-            await pushUpdatesToMarketplaces(auth.activeCompanyId, stockUpdatesForSync)
-          } catch (err) {
-            console.error('[applyInventoryUpdatesAction] Failed to push stock updates:', err)
-          }
-        })
-      })
-      .catch(console.error)
+    const runPush = async () => {
+      try {
+        await pushUpdatesToMarketplaces(auth.activeCompanyId, stockUpdatesForSync)
+      } catch (err) {
+        console.error('[applyInventoryUpdatesAction] Failed to push stock updates:', err)
+      }
+    }
+    try {
+      after(runPush)
+    } catch {
+      runPush().catch(console.error)
+    }
   }
 
   revalidatePath('/products')
