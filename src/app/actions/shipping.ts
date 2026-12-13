@@ -480,7 +480,15 @@ const toIso3 = (code: string | null | undefined): string => {
 
 export async function generateDhlLabelsAction(
   orderIds?: string[],
-  orderConfigMap?: Record<string, { productCode: string; weight: number; withReturnLabel?: boolean }>
+  orderConfigMap?: Record<
+    string,
+    {
+      productCode: string
+      weight: number
+      withReturnLabel?: boolean
+      postalDeliveryDutyPaid?: boolean
+    }
+  >
 ) {
   const auth = await requireAuth()
 
@@ -547,6 +555,7 @@ export async function generateDhlLabelsAction(
           explicitProductInput: orderConfig?.productCode,
           explicitWeightKg: orderConfig?.weight,
           explicitWithReturnLabel: orderConfig?.withReturnLabel,
+          explicitPostalDeliveryDutyPaid: orderConfig?.postalDeliveryDutyPaid,
         })
         if (!planRes.ok) {
           return { success: false, error: planRes.error }

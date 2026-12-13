@@ -44,6 +44,7 @@ export interface DhlConfig {
   zones?: DhlShippingZone[]
   products?: DhlProduct[]
   platformReturns?: Record<string, 'none' | 'online' | 'enclosed_with_label' | 'enclosed_without_label'>
+  defaultPostalDeliveryDutyPaid?: boolean
 }
 
 export interface DhlProductCatalogEntry {
@@ -187,6 +188,25 @@ export function toIso3(code: string | null | undefined): string {
 
 export function isDomesticDhlCountry(country: string | null | undefined): boolean {
   return toIso3(country) === 'DEU'
+}
+
+export function isNonEuDhlCountry(country: string | null | undefined): boolean {
+  return !EU_ISO3_COUNTRIES.has(toIso3(country))
+}
+
+export const DHL_PDDP_SERVICE_NAME = 'PDDP (Postal Delivered Duty Paid)'
+
+export function hasPddpService(additionalServices?: string[] | null): boolean {
+  if (!additionalServices || additionalServices.length === 0) return false
+  return additionalServices.some((s) => {
+    const normalized = s.trim().toLowerCase()
+    return (
+      normalized === 'pddp (postal delivered duty paid)' ||
+      normalized === 'pddp' ||
+      normalized === 'postal delivered duty paid' ||
+      normalized === 'postaldeliverydutypaid'
+    )
+  })
 }
 
 export function isDomesticDhlProductCode(code: string): boolean {
@@ -775,6 +795,7 @@ export interface DhlShipmentPlan {
   weightKg: number
   weightSource: 'explicit' | 'order_total_weight' | 'dhl_product_default'
   additionalServices: string[]
+  postalDeliveryDutyPaid: boolean
   isDomestic: boolean
   isNonEu: boolean
   destinationCountryIso3: string
@@ -793,6 +814,7 @@ export async function prepareDhlShipmentPlan(params: {
   explicitProductInput?: string | null
   explicitWeightKg?: number | null
   explicitWithReturnLabel?: boolean
+  explicitPostalDeliveryDutyPaid?: boolean
   allowIncompleteAddressForDryRun?: boolean
 }): Promise<{ ok: true; plan: DhlShipmentPlan } | { ok: false; error: string }> {
   const {
@@ -805,6 +827,7 @@ export async function prepareDhlShipmentPlan(params: {
     explicitProductInput,
     explicitWeightKg,
     explicitWithReturnLabel,
+    explicitPostalDeliveryDutyPaid,
     allowIncompleteAddressForDryRun = false,
   } = params
 
@@ -838,6 +861,7 @@ export async function prepareDhlShipmentPlan(params: {
 
   const destinationCountry = toIso3(order.shippingCountry)
   const isDomestic = destinationCountry === 'DEU'
+  const isNonEu = !EU_ISO3_COUNTRIES.has(destinationCountry)
   const countryLabel = (order.shippingCountry || 'DE').trim().toUpperCase()
 
   let productCode: string
@@ -1062,6 +1086,18 @@ export async function prepareDhlShipmentPlan(params: {
     dhlServices.goGreen = { active: true }
   }
 
+  const productHasPddp = hasPddpService(additionalServices)
+  const defaultPddp =
+    isNonEu && !isDomestic && (Boolean(config.defaultPostalDeliveryDutyPaid) || productHasPddp)
+  const postalDeliveryDutyPaid =
+    explicitPostalDeliveryDutyPaid !== undefined
+      ? Boolean(explicitPostalDeliveryDutyPaid) && isNonEu && !isDomestic
+      : defaultPddp
+
+  if (postalDeliveryDutyPaid) {
+    dhlServices.postalDeliveryDutyPaid = true
+  }
+
   const passEmail = additionalServices.includes('Paketankündigung')
   const shipperIso3 = toIso3(company.warehouseCountry || company.country) || 'DEU'
   const shipperZip = normalizePostalCode(company.warehouseZip || company.zip || '53113', shipperIso3)
@@ -1120,7 +1156,6 @@ export async function prepareDhlShipmentPlan(params: {
     shipmentEntry.services = dhlServices
   }
 
-  const isNonEu = !EU_ISO3_COUNTRIES.has(destinationCountry)
   if (isNonEu) {
     const allDbItems = await db
       .select({
@@ -1232,6 +1267,7 @@ export async function prepareDhlShipmentPlan(params: {
       weightKg: resolvedWeight,
       weightSource,
       additionalServices,
+      postalDeliveryDutyPaid,
       isDomestic,
       isNonEu,
       destinationCountryIso3: destinationCountry,

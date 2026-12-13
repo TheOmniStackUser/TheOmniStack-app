@@ -27,6 +27,7 @@ export const DHL_SERVICES = [
   'Versandbestätigung',
   'Retoure sofort',
   'GoGreen',
+  'PDDP (Postal Delivered Duty Paid)',
 ]
 
 export const DHL_RETURN_TYPES = [
@@ -74,6 +75,7 @@ export type DhlConfig = {
   zones: DhlShippingZone[]
   products: DhlProduct[]
   platformReturns: Record<string, 'none' | 'online' | 'enclosed_with_label' | 'enclosed_without_label'>
+  defaultPostalDeliveryDutyPaid?: boolean
 }
 
 const DEFAULT_ZONES: DhlShippingZone[] = [
@@ -220,6 +222,9 @@ export function DhlIntegrationForm({
   const [defaultLength, setDefaultLength] = useState(initialConfig?.defaultLengthCm ?? 30)
   const [defaultWidth, setDefaultWidth] = useState(initialConfig?.defaultWidthCm ?? 20)
   const [defaultHeight, setDefaultHeight] = useState(initialConfig?.defaultHeightCm ?? 10)
+  const [defaultPostalDeliveryDutyPaid, setDefaultPostalDeliveryDutyPaid] = useState(
+    initialConfig?.defaultPostalDeliveryDutyPaid ?? false
+  )
 
   // Products
   const getInitialProducts = (): DhlProduct[] => {
@@ -393,6 +398,7 @@ export function DhlIntegrationForm({
     zones: syncedZones,
     products,
     platformReturns,
+    defaultPostalDeliveryDutyPaid,
   }
 
   // ─── Handler: Test Connection ─────────────────────────────────────────────
@@ -816,6 +822,48 @@ export function DhlIntegrationForm({
                   className="w-full px-3.5 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-yellow-400 bg-white text-slate-900 placeholder:text-slate-500 text-sm text-center"
                   placeholder="Höhe"
                 />
+              </div>
+            </div>
+
+            <div className="border-t border-gray-100 pt-6">
+              <h4 className="text-sm font-semibold text-slate-900 mb-3">Zoll & Internationaler Versand (Drittländer)</h4>
+              <div className="flex items-start justify-between gap-4 p-4 rounded-xl border border-slate-200 bg-slate-50/70">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-semibold text-slate-900">
+                      PDDP (Postal Delivered Duty Paid)
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                        defaultPostalDeliveryDutyPaid
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-slate-100 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {defaultPostalDeliveryDutyPaid ? 'Aktiv' : 'Inaktiv'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                    Aktiviert standardmäßig <strong>PDDP</strong> (<code className="text-[11px] bg-slate-200/70 px-1 py-0.5 rounded text-slate-800">postalDeliveryDutyPaid</code>) für internationale DHL-Sendungen in Nicht-EU-Länder (z. B. USA, Schweiz, Großbritannien), damit Einfuhrzölle und Steuern direkt über den Absender abgerechnet werden. Kann zusätzlich pro Bestellung im DHL-Versanddialog umgeschaltet werden.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={defaultPostalDeliveryDutyPaid}
+                  aria-label="PDDP (Postal Delivered Duty Paid) standardmäßig aktivieren"
+                  onClick={() => setDefaultPostalDeliveryDutyPaid(prev => !prev)}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 focus-visible:ring-offset-2 mt-0.5 ${
+                    defaultPostalDeliveryDutyPaid ? 'bg-emerald-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      defaultPostalDeliveryDutyPaid ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
             </div>
           </div>

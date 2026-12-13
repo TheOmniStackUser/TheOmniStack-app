@@ -65,6 +65,32 @@ const formatCountry = (code?: string | null) => {
 
 const DOMESTIC_DHL_PRODUCT_CODES = ['V01PAK', 'V62WP', 'V62KP']
 
+const EU_SHIPPING_COUNTRIES = new Set([
+  'AT', 'AUT', 'BE', 'BEL', 'BG', 'BGR', 'HR', 'HRV', 'CY', 'CYP', 'CZ', 'CZE',
+  'DK', 'DNK', 'EE', 'EST', 'FI', 'FIN', 'FR', 'FRA', 'DE', 'DEU', 'GR', 'GRC',
+  'HU', 'HUN', 'IE', 'IRL', 'IT', 'ITA', 'LV', 'LVA', 'LT', 'LTU', 'LU', 'LUX',
+  'MT', 'MLT', 'NL', 'NLD', 'PL', 'POL', 'PT', 'PRT', 'RO', 'ROU', 'SK', 'SVK',
+  'SI', 'SVN', 'ES', 'ESP', 'SE', 'SWE', 'MC', 'MCO',
+])
+
+const isNonEuShippingCountry = (country: string | null | undefined): boolean => {
+  if (!country || !country.trim()) return false
+  return !EU_SHIPPING_COUNTRIES.has(country.trim().toUpperCase())
+}
+
+const productHasPddpService = (services?: string[] | null): boolean => {
+  if (!services || services.length === 0) return false
+  return services.some((s) => {
+    const n = s.trim().toLowerCase()
+    return (
+      n === 'pddp (postal delivered duty paid)' ||
+      n === 'pddp' ||
+      n === 'postal delivered duty paid' ||
+      n === 'postaldeliverydutypaid'
+    )
+  })
+}
+
 const getDefaultDhlProductCode = (country: string | null | undefined, config: DhlConfig | null | undefined): string => {
   const hasZone = (prodCode: string) => {
     return (
@@ -581,7 +607,9 @@ export function OrdersTable({
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null)
   
   const [showDhlModal, setShowDhlModal] = useState(false)
-  const [dhlSelections, setDhlSelections] = useState<Record<string, { productCode: string; weight: number; withReturnLabel: boolean }>>({})
+  const [dhlSelections, setDhlSelections] = useState<
+    Record<string, { productCode: string; weight: number; withReturnLabel: boolean; postalDeliveryDutyPaid: boolean }>
+  >({})
   const [isGeneratingReturnLabelId, setIsGeneratingReturnLabelId] = useState<string | null>(null)
 
   const [isDpdGenerating, setIsDpdGenerating] = useState(false)
@@ -780,6 +808,13 @@ export function OrdersTable({
     return false
   }
 
+  const getInitialPostalDeliveryDutyPaid = (order: OrderWithItems, productCode: string) => {
+    if (!isNonEuShippingCountry(order.shippingCountry)) return false
+    if (dhlConfig?.defaultPostalDeliveryDutyPaid) return true
+    const matchingProduct = dhlConfig?.products?.find(p => p.productCode === productCode)
+    return productHasPddpService(matchingProduct?.additionalServices)
+  }
+
   const handleSingleOrderDhl = (order: OrderWithItems) => {
     const productCode = getDefaultDhlProductCode(order.shippingCountry, dhlConfig)
     let weight = 1
@@ -797,7 +832,8 @@ export function OrdersTable({
       }
     }
     const withReturnLabel = getInitialWithReturnLabel(order, productCode)
-    setDhlSelections({ [order.id]: { productCode, weight, withReturnLabel } })
+    const postalDeliveryDutyPaid = getInitialPostalDeliveryDutyPaid(order, productCode)
+    setDhlSelections({ [order.id]: { productCode, weight, withReturnLabel, postalDeliveryDutyPaid } })
     setSelectedIds(new Set([order.id]))
     setShowDhlModal(true)
   }
@@ -1066,6 +1102,23 @@ export function OrdersTable({
       } else {
         showToast(result.message, 'success')
         setEditingAddressId(null)
+        setDhlSelections(prev => {
+          const current = prev[orderId]
+          if (!current) return prev
+          const newProductCode = getDefaultDhlProductCode(editCountry, dhlConfig)
+          const matchingProduct = dhlConfig?.products?.find(p => p.productCode === newProductCode)
+          const postalDeliveryDutyPaid = isNonEuShippingCountry(editCountry)
+            ? Boolean(dhlConfig?.defaultPostalDeliveryDutyPaid || productHasPddpService(matchingProduct?.additionalServices))
+            : false
+          return {
+            ...prev,
+            [orderId]: {
+              ...current,
+              productCode: newProductCode,
+              postalDeliveryDutyPaid,
+            },
+          }
+        })
       }
     } catch (e) {
       showToast('Fehler beim Aktualisieren der Lieferadresse.', 'error')
@@ -1654,7 +1707,10 @@ const filteredOrders = orders;
     }
 
     // Initialize selections for each order
-    const initialSelections: Record<string, { productCode: string; weight: number; withReturnLabel: boolean }> = {}
+    const initialSelections: Record<
+      string,
+      { productCode: string; weight: number; withReturnLabel: boolean; postalDeliveryDutyPaid: boolean }
+    > = {}
     visibleUnshipped.forEach(order => {
       // Determine if destination is domestic (Germany)
       const isDomestic = !order.shippingCountry || ['DE', 'DEU'].includes(order.shippingCountry.toUpperCase())
@@ -1677,7 +1733,8 @@ const filteredOrders = orders;
       }
 
       const withReturnLabel = getInitialWithReturnLabel(order, productCode)
-      initialSelections[order.id] = { productCode, weight, withReturnLabel }
+      const postalDeliveryDutyPaid = getInitialPostalDeliveryDutyPaid(order, productCode)
+      initialSelections[order.id] = { productCode, weight, withReturnLabel, postalDeliveryDutyPaid }
     })
 
     setDhlSelections(initialSelections)
@@ -1739,13 +1796,20 @@ const filteredOrders = orders;
         ? true
         : current.withReturnLabel
 
+      const targetOrder = orders.find(o => o.id === orderId)
+      const postalDeliveryDutyPaid =
+        targetOrder && isNonEuShippingCountry(targetOrder.shippingCountry)
+          ? (productHasPddpService(matchingProduct?.additionalServices) || current.postalDeliveryDutyPaid)
+          : false
+
       return {
         ...prev,
         [orderId]: {
           ...current,
           productCode: newProductCode,
           weight: defaultW,
-          withReturnLabel
+          withReturnLabel,
+          postalDeliveryDutyPaid
         }
       }
     })
@@ -1774,6 +1838,20 @@ const filteredOrders = orders;
         [orderId]: {
           ...current,
           withReturnLabel
+        }
+      }
+    })
+  }
+
+  const handleDhlPddpToggle = (orderId: string, postalDeliveryDutyPaid: boolean) => {
+    setDhlSelections(prev => {
+      const current = prev[orderId]
+      if (!current) return prev
+      return {
+        ...prev,
+        [orderId]: {
+          ...current,
+          postalDeliveryDutyPaid
         }
       }
     })
@@ -5156,7 +5234,12 @@ const filteredOrders = orders;
             <div className="flex-1 overflow-y-auto pr-2 space-y-4 custom-scrollbar">
               {orders.filter(o => o.id in dhlSelections).map((order) => {
                 const orderNum = getOrderNumber(order as any)
-                const selection = dhlSelections[order.id] || { productCode: getDefaultDhlProductCode(order.shippingCountry, dhlConfig), weight: 1 }
+                const selection = dhlSelections[order.id] || {
+                  productCode: getDefaultDhlProductCode(order.shippingCountry, dhlConfig),
+                  weight: 1,
+                  withReturnLabel: false,
+                  postalDeliveryDutyPaid: false,
+                }
                 const itemSummary = order.items && order.items.length > 0
                   ? order.items.filter(item => item.sku).map(item => {
                       const q = Math.max(1, Math.round(Number(item.quantity) || 1))
@@ -5455,6 +5538,49 @@ const filteredOrders = orders;
                               </div>
                             )}
                           </div>
+
+                          {isNonEuShippingCountry(order.shippingCountry) && (
+                            <div className="mt-3 pt-3 border-t border-slate-200/60">
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5">
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={selection.postalDeliveryDutyPaid ?? false}
+                                    aria-label={`PDDP (Postal Delivered Duty Paid) für Bestellung ${orderNum}`}
+                                    onClick={() => handleDhlPddpToggle(order.id, !(selection.postalDeliveryDutyPaid ?? false))}
+                                    className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-400 focus-visible:ring-offset-1 ${
+                                      selection.postalDeliveryDutyPaid ? 'bg-emerald-600' : 'bg-slate-300'
+                                    }`}
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                        selection.postalDeliveryDutyPaid ? 'translate-x-4' : 'translate-x-0'
+                                      }`}
+                                    />
+                                  </button>
+                                  <span className="text-xs font-bold text-slate-800">
+                                    PDDP (Postal Delivered Duty Paid)
+                                  </span>
+                                </div>
+                                <span
+                                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                                    selection.postalDeliveryDutyPaid
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                      : 'bg-slate-100 border-slate-200 text-slate-500'
+                                  }`}
+                                >
+                                  {selection.postalDeliveryDutyPaid ? 'PDDP aktiv (DDP)' : 'Standard (DAP)'}
+                                </span>
+                              </div>
+                              {selection.postalDeliveryDutyPaid && (
+                                <p className="mt-1.5 text-[11px] text-emerald-900 bg-emerald-50/70 border border-emerald-200/70 rounded-lg px-2.5 py-1.5">
+                                  Zoll- und Einfuhrabgaben für {countryCode} werden über DHL PDDP direkt über dein Geschäftskundenkonto abgerechnet.
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </>
                       )
                     })()}
