@@ -2290,7 +2290,11 @@ export async function persistOrders(
             }
             return 'pending'
           })(),
-          rawPayload: order.rawPayload,
+          rawPayload: order.shippingAddress.state
+            ? (order.rawPayload && typeof order.rawPayload === 'object' && !Array.isArray(order.rawPayload)
+                ? { ...(order.rawPayload as Record<string, unknown>), shippingState: order.shippingAddress.state }
+                : order.rawPayload)
+            : order.rawPayload,
           customerNumber,
           deliveryNoteNumber,
         })

@@ -5,6 +5,14 @@ import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { orderItems, orders } from '@/db/schema/orders'
 import { products } from '@/db/schema/products'
 import { normalizePostalCode, splitStreet } from '@/lib/postal-codes'
+import {
+  extractUsStateFromCity,
+  formatDhlConsigneeState,
+  normalizeUsStateCode,
+  resolveOrderCustomsOverrides,
+  resolveShippingState,
+  type StoredOrderCustomsItem,
+} from '@/lib/order-address'
 
 export interface DhlShippingZone {
   id: string
@@ -804,6 +812,8 @@ export interface DhlShipmentPlan {
   shipmentPayload: Record<string, unknown>
 }
 
+export type DhlCustomsItemOverride = StoredOrderCustomsItem
+
 export async function prepareDhlShipmentPlan(params: {
   companyId: string
   order: typeof orders.$inferSelect
@@ -815,6 +825,8 @@ export async function prepareDhlShipmentPlan(params: {
   explicitWeightKg?: number | null
   explicitWithReturnLabel?: boolean
   explicitPostalDeliveryDutyPaid?: boolean
+  explicitShippingState?: string | null
+  explicitCustomsItems?: DhlCustomsItemOverride[]
   allowIncompleteAddressForDryRun?: boolean
 }): Promise<{ ok: true; plan: DhlShipmentPlan } | { ok: false; error: string }> {
   const {
@@ -828,6 +840,8 @@ export async function prepareDhlShipmentPlan(params: {
     explicitWeightKg,
     explicitWithReturnLabel,
     explicitPostalDeliveryDutyPaid,
+    explicitShippingState,
+    explicitCustomsItems,
     allowIncompleteAddressForDryRun = false,
   } = params
 
@@ -863,6 +877,42 @@ export async function prepareDhlShipmentPlan(params: {
   const isDomestic = destinationCountry === 'DEU'
   const isNonEu = !EU_ISO3_COUNTRIES.has(destinationCountry)
   const countryLabel = (order.shippingCountry || 'DE').trim().toUpperCase()
+
+  const rawShippingState =
+    explicitShippingState !== undefined && explicitShippingState !== null && explicitShippingState.trim().length > 0
+      ? explicitShippingState.trim()
+      : resolveShippingState(order)
+
+  let consigneeCity = (order.shippingCity ?? '').trim()
+  const dhlState = formatDhlConsigneeState(rawShippingState, destinationCountry)
+
+  if (destinationCountry === 'USA') {
+    const normalizedUsCode = normalizeUsStateCode(rawShippingState)
+    if (!rawShippingState) {
+      addressWarnings.push('Missing US shippingState')
+      if (!allowIncompleteAddressForDryRun) {
+        return {
+          ok: false,
+          error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Für Lieferungen in die USA ist der US-Bundesstaat (State, z. B. CA, NY, TX) erforderlich. Bitte wähle den State im DHL-Versanddialog oder über "Bearbeiten" in der Lieferadresse aus.`,
+        }
+      }
+    } else if (!normalizedUsCode) {
+      addressWarnings.push(`Invalid US shippingState: ${rawShippingState}`)
+      if (!allowIncompleteAddressForDryRun) {
+        return {
+          ok: false,
+          error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Ungültiger US-Bundesstaat "${rawShippingState}". Bitte wähle ein gültiges 2-stelliges US-Kürzel (z. B. CA, NY, TX, FL).`,
+        }
+      }
+    }
+
+    // If the user previously appended the US state after the city (e.g. "New York, NY" or "Miami FL"),
+    // strip the trailing state code from consignee.city now that consignee.state carries it cleanly.
+    const cityStateMatch = extractUsStateFromCity(consigneeCity)
+    if (cityStateMatch && (!normalizedUsCode || cityStateMatch.stateCode === normalizedUsCode)) {
+      consigneeCity = cityStateMatch.cleanCity
+    }
+  }
 
   let productCode: string
   let productSource: 'explicit' | 'default' = 'default'
@@ -1134,7 +1184,8 @@ export async function prepareDhlShipmentPlan(params: {
       addressStreet: consigneeStreet,
       addressHouse: consigneeHouseNo,
       postalCode: resolvedZip,
-      city: order.shippingCity ?? '',
+      city: consigneeCity,
+      ...(dhlState ? { state: dhlState } : {}),
       country: destinationCountry,
       ...(passEmail && order.buyerEmail
         ? { email: order.buyerEmail, contact: { email: order.buyerEmail } }
@@ -1181,63 +1232,149 @@ export async function prepareDhlShipmentPlan(params: {
       0
     )
 
-    const customsItems =
-      items.length > 0
-        ? items.map((row) => {
-            const rawPrice = Number(row.orderItem.unitPrice)
-            const unitPrice =
-              !isNaN(rawPrice) && rawPrice > 0
-                ? rawPrice
-                : Number(order.totalAmount) > 0
-                ? Number(order.totalAmount) / Math.max(1, totalOrderItemsCount)
-                : 1
+    const storedCustomsOverrides = resolveOrderCustomsOverrides(order.rawPayload)
+    const findCustomsOverride = (
+      orderItemId: string | undefined,
+      sku: string | null | undefined,
+      index: number
+    ): DhlCustomsItemOverride | undefined => {
+      const normalizedSku = (sku || '').trim().toLowerCase()
+      const lookup = (list?: DhlCustomsItemOverride[]) => {
+        if (!list || list.length === 0) return undefined
+        if (orderItemId) {
+          const byId = list.find((c) => c.orderItemId && c.orderItemId === orderItemId)
+          if (byId) return byId
+        }
+        if (normalizedSku) {
+          const bySku = list.find((c) => (c.sku || '').trim().toLowerCase() === normalizedSku)
+          if (bySku) return bySku
+        }
+        return list[index]
+      }
+      const explicit = lookup(explicitCustomsItems)
+      const stored = lookup(storedCustomsOverrides)
+      if (!explicit && !stored) return undefined
+      return {
+        orderItemId: explicit?.orderItemId ?? stored?.orderItemId,
+        sku: explicit?.sku ?? stored?.sku,
+        hsCode:
+          explicit?.hsCode !== undefined && explicit.hsCode.trim() !== ''
+            ? explicit.hsCode
+            : stored?.hsCode,
+        countryOfOrigin:
+          explicit?.countryOfOrigin !== undefined && explicit.countryOfOrigin.trim() !== ''
+            ? explicit.countryOfOrigin
+            : stored?.countryOfOrigin,
+      }
+    }
 
-            const singleItemWeight =
-              row.product?.weight && Number(row.product.weight) > 0
-                ? Number(row.product.weight)
-                : Math.max(
-                    0.01,
-                    Math.round((resolvedWeight / Math.max(1, totalOrderItemsCount)) * 1000) / 1000
-                  )
+    const requiresHsCode = destinationCountry === 'USA' || postalDeliveryDutyPaid
 
-            const rawOrigin =
-              row.product?.countryOfOrigin || company.warehouseCountry || company.country || 'DE'
-            const originIso3 = toIso3(rawOrigin) || 'DEU'
+    const customsItems: Array<Record<string, unknown>> = []
+    if (items.length > 0) {
+      for (let idx = 0; idx < items.length; idx++) {
+        const row = items[idx]
+        const override = findCustomsOverride(row.orderItem.id, row.orderItem.sku, idx)
+        const itemLabel = (row.orderItem.sku || row.product?.title || row.orderItem.title || `Position ${idx + 1}`).trim()
 
-            const rawHs = (row.product?.hsCode || '').replace(/\D/g, '')
-            const validHs = rawHs.length >= 6 && rawHs.length <= 11 ? rawHs : undefined
+        const rawPrice = Number(row.orderItem.unitPrice)
+        const unitPrice =
+          !isNaN(rawPrice) && rawPrice > 0
+            ? rawPrice
+            : Number(order.totalAmount) > 0
+            ? Number(order.totalAmount) / Math.max(1, totalOrderItemsCount)
+            : 1
 
+        const singleItemWeight =
+          row.product?.weight && Number(row.product.weight) > 0
+            ? Number(row.product.weight)
+            : Math.max(
+                0.01,
+                Math.round((resolvedWeight / Math.max(1, totalOrderItemsCount)) * 1000) / 1000
+              )
+
+        const rawOrigin =
+          override?.countryOfOrigin?.trim() ||
+          row.product?.countryOfOrigin ||
+          company.warehouseCountry ||
+          company.country ||
+          'DE'
+        const originIso3 = toIso3(rawOrigin) || 'DEU'
+
+        const rawHsInput = (override?.hsCode ?? row.product?.hsCode ?? '').trim()
+        const rawHsDigits = rawHsInput.replace(/\D/g, '')
+        const validHs = rawHsDigits.length >= 6 && rawHsDigits.length <= 11 ? rawHsDigits : undefined
+
+        if (rawHsInput.length > 0 && !validHs && !allowIncompleteAddressForDryRun) {
+          return {
+            ok: false,
+            error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Ungültige Zolltarifnummer / Custom Tariff Number (HS-Code) "${rawHsInput}" für "${itemLabel}". Erforderlich sind 6 bis 11 Ziffern (z. B. 64041100).`,
+          }
+        }
+
+        if (requiresHsCode && !validHs) {
+          addressWarnings.push(`Missing HS-Code for ${itemLabel}`)
+          if (!allowIncompleteAddressForDryRun) {
             return {
-              itemDescription:
-                (row.product?.title ?? row.orderItem.title ?? 'Goods').trim().slice(0, 50) || 'Goods',
-              countryOfOrigin: originIso3,
-              ...(validHs ? { hsCode: validHs } : {}),
-              itemValue: {
-                currency: customsCurrency,
-                value: Math.max(0.01, Number(unitPrice.toFixed(2))),
-              },
-              itemWeight: {
-                uom: 'kg',
-                value: Math.max(0.001, Number(singleItemWeight.toFixed(3))),
-              },
-              packagedQuantity: Math.max(1, Math.round(Number(row.orderItem.quantity) || 1)),
+              ok: false,
+              error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Für ${destinationCountry === 'USA' ? 'Sendungen in die USA' : 'DHL PDDP-Sendungen'} ist eine Zolltarifnummer / Custom Tariff Number (HS-Code, 6–11 Ziffern) für "${itemLabel}" erforderlich. Bitte trage sie im DHL-Versanddialog oder im Produktstamm ein.`,
             }
-          })
-        : [
-            {
-              itemDescription: 'Goods',
-              countryOfOrigin: shipperIso3 || 'DEU',
-              itemValue: {
-                currency: customsCurrency,
-                value: Math.max(0.01, Number((Number(order.totalAmount) || 1).toFixed(2))),
-              },
-              itemWeight: {
-                uom: 'kg',
-                value: Math.max(0.001, Number(resolvedWeight.toFixed(3))),
-              },
-              packagedQuantity: 1,
-            },
-          ]
+          }
+        }
+
+        customsItems.push({
+          itemDescription:
+            (row.product?.title ?? row.orderItem.title ?? 'Goods').trim().slice(0, 50) || 'Goods',
+          countryOfOrigin: originIso3,
+          ...(validHs ? { hsCode: validHs } : {}),
+          itemValue: {
+            currency: customsCurrency,
+            value: Math.max(0.01, Number(unitPrice.toFixed(2))),
+          },
+          itemWeight: {
+            uom: 'kg',
+            value: Math.max(0.001, Number(singleItemWeight.toFixed(3))),
+          },
+          packagedQuantity: Math.max(1, Math.round(Number(row.orderItem.quantity) || 1)),
+        })
+      }
+    } else {
+      const fallbackOverride = findCustomsOverride(undefined, undefined, 0)
+      const rawOrigin =
+        fallbackOverride?.countryOfOrigin?.trim() || company.warehouseCountry || company.country || 'DE'
+      const originIso3 = toIso3(rawOrigin) || shipperIso3 || 'DEU'
+      const rawHsInput = (fallbackOverride?.hsCode ?? '').trim()
+      const rawHsDigits = rawHsInput.replace(/\D/g, '')
+      const validHs = rawHsDigits.length >= 6 && rawHsDigits.length <= 11 ? rawHsDigits : undefined
+
+      if (rawHsInput.length > 0 && !validHs && !allowIncompleteAddressForDryRun) {
+        return {
+          ok: false,
+          error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Ungültige Zolltarifnummer / Custom Tariff Number (HS-Code) "${rawHsInput}". Erforderlich sind 6 bis 11 Ziffern (z. B. 64041100).`,
+        }
+      }
+      if (requiresHsCode && !validHs && !allowIncompleteAddressForDryRun) {
+        return {
+          ok: false,
+          error: `Bestellung ${order.marketplaceOrderId ?? order.id}: Für ${destinationCountry === 'USA' ? 'Sendungen in die USA' : 'DHL PDDP-Sendungen'} ist eine Zolltarifnummer / Custom Tariff Number (HS-Code, 6–11 Ziffern) erforderlich. Bitte trage sie im DHL-Versanddialog ein.`,
+        }
+      }
+
+      customsItems.push({
+        itemDescription: 'Goods',
+        countryOfOrigin: originIso3,
+        ...(validHs ? { hsCode: validHs } : {}),
+        itemValue: {
+          currency: customsCurrency,
+          value: Math.max(0.01, Number((Number(order.totalAmount) || 1).toFixed(2))),
+        },
+        itemWeight: {
+          uom: 'kg',
+          value: Math.max(0.001, Number(resolvedWeight.toFixed(3))),
+        },
+        packagedQuantity: 1,
+      })
+    }
 
     shipmentEntry.customs = {
       exportType: 'COMMERCIAL_GOODS',
@@ -1393,7 +1530,10 @@ export async function createDhlLabelForOrder(params: {
           .replace(/consignee\.addressStreet/g, 'Straße der Lieferadresse')
           .replace(/consignee\.postalCode/g, 'Postleitzahl (PLZ) der Lieferadresse')
           .replace(/consignee\.city/g, 'Ort/Stadt der Lieferadresse')
+          .replace(/consignee\.state/g, 'Bundesland / US-State der Lieferadresse')
           .replace(/consignee\.name1/g, 'Name der Lieferadresse')
+          .replace(/customs\.items\[\d+\]\.hsCode/g, 'Zolltarifnummer / Custom Tariff Number (HS-Code)')
+          .replace(/customs\.items\[\d+\]\.countryOfOrigin/g, 'Ursprungsland')
           .replace(/delivery\.destinationAddress\.postcode/g, 'Postleitzahl (PLZ)')
           .replace(/delivery\.destinationAddress\.city/g, 'Ort/Stadt')
       }

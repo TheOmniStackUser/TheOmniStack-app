@@ -3009,7 +3009,7 @@ export function ProductsClient({ initialProducts, integrations = [] }: { initial
 
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <label className="text-sm font-semibold text-slate-700">Zolltarifnr. (HS-Code)</label>
+                  <label className="text-sm font-semibold text-slate-700">Zolltarifnr. / Custom Tariff Number (HS-Code)</label>
                   <input 
                     type="text" 
                     value={bulkHsCode} 

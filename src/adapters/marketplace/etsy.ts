@@ -90,6 +90,7 @@ export class EtsyAdapter implements MarketplaceAdapter {
           name: receipt.name || 'Etsy Kunde',
           street: `${receipt.first_line || ''} ${receipt.second_line || ''}`.trim(),
           city: receipt.city || '',
+          state: receipt.state || undefined,
           zip: receipt.zip || '',
           country: receipt.country_iso || 'DE',
         },

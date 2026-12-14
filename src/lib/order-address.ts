@@ -23,6 +23,7 @@ export type OrderAddressLike = {
   shippingStreet?: string | null
   shippingZip?: string | null
   shippingCity?: string | null
+  shippingState?: string | null
   shippingCountry?: string | null
   shippingPhone?: string | null
   rawPayload?: unknown
@@ -236,4 +237,188 @@ export function resolveBillingAddress(order: OrderAddressLike): ResolvedBillingA
   }
 
   return null
+}
+
+export const US_STATE_CODES: ReadonlyArray<readonly [string, string]> = [
+  ['AL', 'Alabama'], ['AK', 'Alaska'], ['AZ', 'Arizona'], ['AR', 'Arkansas'],
+  ['CA', 'California'], ['CO', 'Colorado'], ['CT', 'Connecticut'], ['DE', 'Delaware'],
+  ['DC', 'District of Columbia'], ['FL', 'Florida'], ['GA', 'Georgia'], ['HI', 'Hawaii'],
+  ['ID', 'Idaho'], ['IL', 'Illinois'], ['IN', 'Indiana'], ['IA', 'Iowa'],
+  ['KS', 'Kansas'], ['KY', 'Kentucky'], ['LA', 'Louisiana'], ['ME', 'Maine'],
+  ['MD', 'Maryland'], ['MA', 'Massachusetts'], ['MI', 'Michigan'], ['MN', 'Minnesota'],
+  ['MS', 'Mississippi'], ['MO', 'Missouri'], ['MT', 'Montana'], ['NE', 'Nebraska'],
+  ['NV', 'Nevada'], ['NH', 'New Hampshire'], ['NJ', 'New Jersey'], ['NM', 'New Mexico'],
+  ['NY', 'New York'], ['NC', 'North Carolina'], ['ND', 'North Dakota'], ['OH', 'Ohio'],
+  ['OK', 'Oklahoma'], ['OR', 'Oregon'], ['PA', 'Pennsylvania'], ['RI', 'Rhode Island'],
+  ['SC', 'South Carolina'], ['SD', 'South Dakota'], ['TN', 'Tennessee'], ['TX', 'Texas'],
+  ['UT', 'Utah'], ['VT', 'Vermont'], ['VA', 'Virginia'], ['WA', 'Washington'],
+  ['WV', 'West Virginia'], ['WI', 'Wisconsin'], ['WY', 'Wyoming'],
+  ['PR', 'Puerto Rico'], ['VI', 'U.S. Virgin Islands'], ['GU', 'Guam'],
+  ['AS', 'American Samoa'], ['MP', 'Northern Mariana Islands'],
+]
+
+const US_CODE_SET = new Set(US_STATE_CODES.map(([code]) => code))
+const US_NAME_TO_CODE = new Map(US_STATE_CODES.map(([code, name]) => [name.toLowerCase(), code]))
+
+export function isUsShippingCountry(country: string | null | undefined): boolean {
+  if (!country) return false
+  const c = country.trim().toUpperCase()
+  return c === 'US' || c === 'USA' || c === 'UNITED STATES' || c === 'VEREINIGTE STAATEN'
+}
+
+export function normalizeUsStateCode(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const upper = trimmed.toUpperCase()
+  const withoutPrefix = upper.startsWith('US-') ? upper.slice(3).trim() : upper
+  if (US_CODE_SET.has(withoutPrefix)) return withoutPrefix
+  const byName = US_NAME_TO_CODE.get(trimmed.toLowerCase().replace(/\s+/g, ' '))
+  return byName ?? null
+}
+
+/**
+ * Formats a state/province value for DHL Parcel DE Shipping API v2 (`consignee.state`).
+ * For USA addresses, DHL expects regional ISO 3166-2 codes such as `US-CA`.
+ */
+export function formatDhlConsigneeState(
+  state: string | null | undefined,
+  destinationCountryIso3: string | null | undefined
+): string | undefined {
+  if (!state || typeof state !== 'string') return undefined
+  const trimmed = state.trim()
+  if (!trimmed) return undefined
+  if ((destinationCountryIso3 || '').trim().toUpperCase() === 'USA') {
+    const code = normalizeUsStateCode(trimmed)
+    if (code) return `US-${code}`
+    const upper = trimmed.toUpperCase()
+    if (/^US-[A-Z]{2}$/.test(upper)) return upper
+  }
+  return trimmed.slice(0, 20)
+}
+
+/**
+ * Detects a US state written at the end of a city string (e.g., "Miami, FL" or "New York NY").
+ */
+export function extractUsStateFromCity(
+  city: string | null | undefined
+): { cleanCity: string; stateCode: string } | null {
+  if (!city || typeof city !== 'string') return null
+  const trimmed = city.trim()
+  if (!trimmed) return null
+
+  // Match comma/separator + 2-letter code or US-XX at the end: "Austin, TX" / "Austin, US-TX"
+  const commaCodeMatch = trimmed.match(/^(.+?)[,;/-]\s*(?:US-)?([A-Za-z]{2})$/)
+  if (commaCodeMatch) {
+    const code = normalizeUsStateCode(commaCodeMatch[2])
+    const cleanCity = commaCodeMatch[1].trim()
+    if (code && cleanCity) {
+      return { cleanCity, stateCode: code }
+    }
+  }
+
+  // Match comma + full state name at the end: "Los Angeles, California"
+  const commaNameMatch = trimmed.match(/^(.+?)[,;/-]\s*([A-Za-z][A-Za-z .]+)$/)
+  if (commaNameMatch) {
+    const code = normalizeUsStateCode(commaNameMatch[2])
+    const cleanCity = commaNameMatch[1].trim()
+    if (code && cleanCity) {
+      return { cleanCity, stateCode: code }
+    }
+  }
+
+  // Match whitespace + uppercase 2-letter US code or US-XX at the end: "Miami FL"
+  const spaceCodeMatch = trimmed.match(/^(.+?)\s+(?:US-)?([A-Z]{2})$/)
+  if (spaceCodeMatch) {
+    const code = normalizeUsStateCode(spaceCodeMatch[2])
+    const cleanCity = spaceCodeMatch[1].trim()
+    if (code && cleanCity) {
+      return { cleanCity, stateCode: code }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Resolves the shipping state/province for an order from explicit storage or marketplace rawPayload.
+ */
+export function resolveShippingState(order: OrderAddressLike): string {
+  const isUs = isUsShippingCountry(order.shippingCountry)
+  const cleanState = (val: unknown): string => {
+    if (typeof val !== 'string') return ''
+    const trimmed = val.trim()
+    if (!trimmed) return ''
+    if (isUs) {
+      return normalizeUsStateCode(trimmed) ?? trimmed
+    }
+    return trimmed
+  }
+
+  if (order.shippingState) {
+    const direct = cleanState(order.shippingState)
+    if (direct) return direct
+  }
+
+  const raw = typeof order.rawPayload === 'string'
+    ? (() => {
+        try {
+          return JSON.parse(order.rawPayload)
+        } catch {
+          return null
+        }
+      })()
+    : (order.rawPayload as any)
+
+  if (raw) {
+    const candidates = [
+      raw.shippingState,
+      raw.shipping_state,
+      raw.shipping_address?.province_code,
+      raw.shipping_address?.province,
+      raw.shipping_address?.state,
+      raw.rawOrder?.ShippingAddress?.StateOrRegion,
+      raw.ShippingAddress?.StateOrRegion,
+      raw.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo?.contactAddress?.stateOrProvince,
+      raw.state,
+      raw.shipping?.state,
+      raw.deliveries?.[0]?.shippingOrderAddress?.countryState?.shortCode,
+      raw.deliveries?.[0]?.shippingOrderAddress?.countryState?.name,
+      raw.customer?.shipping_address?.state,
+      raw.billing_address?.province_code,
+      raw.billing_address?.province,
+    ]
+    for (const candidate of candidates) {
+      const resolved = cleanState(candidate)
+      if (resolved) return resolved
+    }
+  }
+
+  if (isUs) {
+    const extracted = extractUsStateFromCity(order.shippingCity)
+    if (extracted) return extracted.stateCode
+  }
+
+  return ''
+}
+
+export type StoredOrderCustomsItem = {
+  orderItemId?: string
+  sku?: string | null
+  hsCode?: string
+  countryOfOrigin?: string
+}
+
+export function resolveOrderCustomsOverrides(rawPayload: unknown): StoredOrderCustomsItem[] {
+  const raw = typeof rawPayload === 'string'
+    ? (() => {
+        try {
+          return JSON.parse(rawPayload)
+        } catch {
+          return null
+        }
+      })()
+    : (rawPayload as any)
+  if (!raw || !Array.isArray(raw.customsItems)) return []
+  return raw.customsItems.filter((entry: unknown) => entry && typeof entry === 'object')
 }

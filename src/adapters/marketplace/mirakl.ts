@@ -460,6 +460,7 @@ export class MiraklAdapter implements MarketplaceAdapter {
         phone: shipping.phone || shipping.phone_secondary || undefined,
         street: finalStreet,
         city: shipping.city || '',
+        state: shipping.state || undefined,
         zip: shipping.zip_code || '',
         country: shipping.country_iso_code || 'DE',
       },

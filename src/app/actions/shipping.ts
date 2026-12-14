@@ -20,7 +20,9 @@ import {
   fetchPendingDhlOrders,
   prepareDhlShipmentPlan,
   createDhlLabelForOrder,
+  type DhlCustomsItemOverride,
 } from '@/lib/dhl-service'
+import { isUsShippingCountry, normalizeUsStateCode } from '@/lib/order-address'
 
 /**
  * Matches the active marketplace integration row for a persisted order
@@ -487,6 +489,9 @@ export async function generateDhlLabelsAction(
       weight: number
       withReturnLabel?: boolean
       postalDeliveryDutyPaid?: boolean
+      shippingState?: string
+      customsItems?: DhlCustomsItemOverride[]
+      saveCustomsToProducts?: boolean
     }
   >
 ) {
@@ -546,6 +551,20 @@ export async function generateDhlLabelsAction(
     const tasks = pendingOrders.map((order) => async (): Promise<ShippingTaskResult> => {
       try {
         const orderConfig = orderConfigMap?.[order.id]
+
+        const cleanedState = orderConfig?.shippingState?.trim()
+          ? (isUsShippingCountry(order.shippingCountry)
+              ? normalizeUsStateCode(orderConfig.shippingState) ?? orderConfig.shippingState.trim()
+              : orderConfig.shippingState.trim())
+          : undefined
+
+        const sanitizedCustomsItems = orderConfig?.customsItems?.map((item) => ({
+          orderItemId: item.orderItemId,
+          sku: item.sku ?? undefined,
+          hsCode: item.hsCode?.trim() || undefined,
+          countryOfOrigin: item.countryOfOrigin?.trim().toUpperCase() || undefined,
+        })).filter((item) => item.hsCode || item.countryOfOrigin)
+
         const planRes = await prepareDhlShipmentPlan({
           companyId: auth.activeCompanyId,
           order,
@@ -556,9 +575,62 @@ export async function generateDhlLabelsAction(
           explicitWeightKg: orderConfig?.weight,
           explicitWithReturnLabel: orderConfig?.withReturnLabel,
           explicitPostalDeliveryDutyPaid: orderConfig?.postalDeliveryDutyPaid,
+          explicitShippingState: cleanedState,
+          explicitCustomsItems: sanitizedCustomsItems,
         })
         if (!planRes.ok) {
           return { success: false, error: planRes.error }
+        }
+
+        // Persist entered state and customs data so retries and future shipments keep them
+        if (cleanedState || (sanitizedCustomsItems && sanitizedCustomsItems.length > 0)) {
+          try {
+            const currentRaw =
+              order.rawPayload && typeof order.rawPayload === 'object' && !Array.isArray(order.rawPayload)
+                ? { ...(order.rawPayload as Record<string, unknown>) }
+                : {}
+            if (cleanedState) {
+              currentRaw.shippingState = cleanedState
+            }
+            if (sanitizedCustomsItems && sanitizedCustomsItems.length > 0) {
+              currentRaw.customsItems = sanitizedCustomsItems
+            }
+            await db
+              .update(orders)
+              .set({ rawPayload: currentRaw, updatedAt: new Date() })
+              .where(and(eq(orders.id, order.id), eq(orders.companyId, auth.activeCompanyId)))
+          } catch (persistErr) {
+            console.warn(`[DHL-Action] Could not persist state/customs on order ${order.id}:`, persistErr)
+          }
+        }
+
+        if (
+          orderConfig?.saveCustomsToProducts !== false &&
+          sanitizedCustomsItems &&
+          sanitizedCustomsItems.length > 0
+        ) {
+          for (const cItem of sanitizedCustomsItems) {
+            const sku = cItem.sku?.trim()
+            if (!sku) continue
+            const hsDigits = (cItem.hsCode || '').replace(/\D/g, '')
+            const validHs = hsDigits.length >= 6 && hsDigits.length <= 11 ? hsDigits : undefined
+            const validOrigin =
+              cItem.countryOfOrigin && /^[A-Z]{2}$/.test(cItem.countryOfOrigin)
+                ? cItem.countryOfOrigin
+                : undefined
+            if (!validHs && !validOrigin) continue
+            try {
+              const updates: Record<string, unknown> = { updatedAt: new Date() }
+              if (validHs) updates.hsCode = validHs
+              if (validOrigin) updates.countryOfOrigin = validOrigin
+              await db
+                .update(products)
+                .set(updates)
+                .where(and(eq(products.companyId, auth.activeCompanyId), eq(products.sku, sku)))
+            } catch (prodErr) {
+              console.warn(`[DHL-Action] Could not sync customs data to product SKU ${sku}:`, prodErr)
+            }
+          }
         }
 
         const createRes = await createDhlLabelForOrder({

@@ -148,6 +148,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
           phone: sa.phone || undefined,
           street: `${sa.address1 || ''} ${sa.address2 || ''}`.trim(),
           city: sa.city || '',
+          state: sa.province_code || sa.province || undefined,
           zip: sa.zip || '',
           country: sa.country_code || 'DE',
         },

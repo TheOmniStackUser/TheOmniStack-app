@@ -102,6 +102,7 @@ export class EbayAdapter implements MarketplaceAdapter {
           name: shipping.fullName || 'eBay Kunde',
           street: `${shipping.contactAddress?.addressLine1 || ''} ${shipping.contactAddress?.addressLine2 || ''}`.trim(),
           city: shipping.contactAddress?.city || '',
+          state: shipping.contactAddress?.stateOrProvince || undefined,
           zip: normalizePostalCode(shipping.contactAddress?.postalCode, shipping.contactAddress?.countryCode || 'DE'),
           country: shipping.contactAddress?.countryCode || 'DE',
           company: shipping.companyName || undefined,

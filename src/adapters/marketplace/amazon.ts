@@ -317,6 +317,7 @@ export class AmazonAdapter implements MarketplaceAdapter {
         phone: rawOrder.ShippingAddress?.Phone || undefined,
         street,
         city: rawOrder.ShippingAddress?.City || '',
+        state: rawOrder.ShippingAddress?.StateOrRegion || undefined,
         zip: normalizePostalCode(rawOrder.ShippingAddress?.PostalCode, rawOrder.ShippingAddress?.CountryCode || 'DE'),
         country: rawOrder.ShippingAddress?.CountryCode || 'DE',
       },

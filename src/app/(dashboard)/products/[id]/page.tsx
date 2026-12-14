@@ -256,7 +256,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
                   <input type="text" name="size" defaultValue={product.size || ''} placeholder="z.B. XL, 42, 110" className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500 outline-none transition-all text-slate-900 placeholder:text-slate-500" />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-semibold text-slate-700">Zolltarifnr. (HS-Code)</label>
+                  <label className="text-sm font-semibold text-slate-700">Zolltarifnr. / Custom Tariff Number (HS-Code)</label>
                   <input type="text" name="hsCode" defaultValue={product.hsCode || ''} placeholder="z.B. 64041100" className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500 outline-none transition-all text-slate-900 placeholder:text-slate-500" />
                 </div>
                 <div className="space-y-2">

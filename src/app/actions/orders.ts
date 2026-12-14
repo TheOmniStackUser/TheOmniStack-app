@@ -228,7 +228,12 @@ export async function bulkScheduleLaterShipmentAction(
   }
 }
 
-import { resolveBillingAddress } from '@/lib/order-address'
+import {
+  extractUsStateFromCity,
+  isUsShippingCountry,
+  normalizeUsStateCode,
+  resolveBillingAddress,
+} from '@/lib/order-address'
 
 export async function updateOrderAddressAction(
   orderId: string,
@@ -239,6 +244,7 @@ export async function updateOrderAddressAction(
     shippingStreet: string
     shippingZip: string
     shippingCity: string
+    shippingState?: string
     shippingCountry: string
     buyerPhone?: string
     buyerEmail?: string
@@ -275,6 +281,25 @@ export async function updateOrderAddressAction(
       }
     }
 
+    let cleanedCity = (address.shippingCity || '').trim()
+    if (address.shippingState !== undefined) {
+      const trimmedState = address.shippingState.trim()
+      if (trimmedState) {
+        const normalizedState = isUsShippingCountry(address.shippingCountry)
+          ? normalizeUsStateCode(trimmedState) ?? trimmedState
+          : trimmedState
+        updatedRaw.shippingState = normalizedState
+        if (isUsShippingCountry(address.shippingCountry)) {
+          const cityState = extractUsStateFromCity(cleanedCity)
+          if (cityState && cityState.stateCode === normalizedState) {
+            cleanedCity = cityState.cleanCity
+          }
+        }
+      } else {
+        delete updatedRaw.shippingState
+      }
+    }
+
     await db
       .update(orders)
       .set({
@@ -283,7 +308,7 @@ export async function updateOrderAddressAction(
         shippingAddressAddition: address.shippingAddressAddition,
         shippingStreet: address.shippingStreet,
         shippingZip: normalizePostalCode(address.shippingZip, address.shippingCountry),
-        shippingCity: address.shippingCity,
+        shippingCity: cleanedCity,
         shippingCountry: address.shippingCountry,
         shippingPhone: address.buyerPhone || (order as any).shippingPhone,
         buyerEmail: order.buyerEmail || address.buyerEmail,

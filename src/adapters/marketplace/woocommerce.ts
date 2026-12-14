@@ -144,6 +144,7 @@ export class WooCommerceAdapter implements MarketplaceAdapter {
         phone: shipping.phone || undefined,
         street,
         city: shipping.city || billing.city || '',
+        state: shipping.state || billing.state || undefined,
         zip: shipping.postcode || billing.postcode || '',
         country: shipping.country || billing.country || 'DE',
       },

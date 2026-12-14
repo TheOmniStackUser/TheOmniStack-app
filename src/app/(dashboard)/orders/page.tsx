@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/session'
 export const maxDuration = 300;
 import { db } from '@/db/client'
 import { orders, orderItems } from '@/db/schema/orders'
+import { products } from '@/db/schema/products'
 import { invoices, invoiceLogs } from '@/db/schema/invoices'
 import { returnsLog } from '@/db/schema/returns'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
@@ -14,7 +15,7 @@ import type { DhlConfig } from '@/app/(dashboard)/integrations/dhl-form'
 import Link from 'next/link'
 
 import { ManufacturerCsvDialog } from './manufacturer-csv-dialog'
-import { resolveBillingAddress } from '@/lib/order-address'
+import { resolveBillingAddress, resolveOrderCustomsOverrides, resolveShippingState } from '@/lib/order-address'
 import { calculateOrderRefundStats } from '@/lib/order-refunds'
 import { computeReconciledEbayOrderItems } from '@/lib/orders'
 import { computeReconciledShopifyOrderItems } from '@/lib/shopify-orders'
@@ -398,6 +399,36 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     return acc
   }, {} as Record<string, any[]>)
 
+  // Fetch product customs data (HS-Code & country of origin) for visible order SKUs
+  const visibleSkus = Array.from(
+    new Set(
+      items
+        .map((item) => (item.sku || '').trim())
+        .filter((sku) => sku.length > 0 && sku.toUpperCase() !== 'SHIPPING' && sku.toUpperCase() !== 'DISCOUNT')
+    )
+  )
+  const matchedProducts =
+    visibleSkus.length > 0
+      ? await db
+          .select({
+            sku: products.sku,
+            hsCode: products.hsCode,
+            countryOfOrigin: products.countryOfOrigin,
+          })
+          .from(products)
+          .where(and(eq(products.companyId, auth.activeCompanyId), inArray(products.sku, visibleSkus)))
+      : []
+
+  const productCustomsBySku: Record<string, { hsCode: string | null; countryOfOrigin: string | null }> = {}
+  for (const prod of matchedProducts) {
+    if (prod.sku) {
+      productCustomsBySku[prod.sku.trim().toLowerCase()] = {
+        hsCode: prod.hsCode ?? null,
+        countryOfOrigin: prod.countryOfOrigin ?? null,
+      }
+    }
+  }
+
   const logsByInvoiceId = allLogs.reduce((acc, log) => {
     acc[log.invoiceId] = acc[log.invoiceId] || []
     acc[log.invoiceId].push(log)
@@ -456,6 +487,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const optimizedOrders = allOrders.map(order => {
     const raw = order.rawPayload as any
     const resolvedBilling = resolveBillingAddress(order)
+    const resolvedShippingState = resolveShippingState(order)
+    const resolvedCustomsItems = resolveOrderCustomsOverrides(order.rawPayload)
 
     // Normalize displayed item pricing for stale eBay or Shopify orders (skip if manually overridden e.g. EU B2B 0% VAT)
     let displayItems = order.items
@@ -546,10 +579,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         billing_city: raw.billing_city,
         billing_country_code: raw.billing_country_code,
         positionItems: raw.positionItems, // Required for OttoRefundModal
+        ...(resolvedShippingState ? { shippingState: resolvedShippingState } : {}),
+        ...(resolvedCustomsItems.length > 0 ? { customsItems: resolvedCustomsItems } : {}),
       }
-    } else if (resolvedBilling) {
+    } else if (resolvedBilling || resolvedShippingState || resolvedCustomsItems.length > 0) {
       strippedPayload = {
-        manualBillingAddress: resolvedBilling
+        ...(resolvedBilling ? { manualBillingAddress: resolvedBilling } : {}),
+        ...(resolvedShippingState ? { shippingState: resolvedShippingState } : {}),
+        ...(resolvedCustomsItems.length > 0 ? { customsItems: resolvedCustomsItems } : {}),
       }
     }
     return {
@@ -654,6 +691,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         hasEtsyIntegration={hasEtsyIntegration}
         allUniqueCountries={allUniqueCountries}
         allUniqueMarketplaceCountries={allUniqueMarketplaceCountries}
+        productCustomsBySku={productCustomsBySku}
       />
     </div>
   )

@@ -223,6 +223,7 @@ export class ShopwareAdapter implements MarketplaceAdapter {
         phone: shippingAddr.phoneNumber || undefined,
         street,
         city: shippingAddr.city || '',
+        state: shippingAddr.countryState?.shortCode || shippingAddr.countryState?.name || undefined,
         zip: shippingAddr.zipcode || '',
         country: shippingAddr.countryId
           ? (shippingAddr.country?.iso || 'DE')
