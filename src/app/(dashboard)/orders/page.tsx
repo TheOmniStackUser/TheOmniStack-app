@@ -414,17 +414,20 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             sku: products.sku,
             hsCode: products.hsCode,
             countryOfOrigin: products.countryOfOrigin,
+            weight: products.weight,
           })
           .from(products)
           .where(and(eq(products.companyId, auth.activeCompanyId), inArray(products.sku, visibleSkus)))
       : []
 
-  const productCustomsBySku: Record<string, { hsCode: string | null; countryOfOrigin: string | null }> = {}
+  const productCustomsBySku: Record<string, { hsCode: string | null; countryOfOrigin: string | null; weight: number | null }> = {}
   for (const prod of matchedProducts) {
     if (prod.sku) {
+      const parsedWeight = prod.weight !== null && prod.weight !== undefined ? Number(prod.weight) : null
       productCustomsBySku[prod.sku.trim().toLowerCase()] = {
         hsCode: prod.hsCode ?? null,
         countryOfOrigin: prod.countryOfOrigin ?? null,
+        weight: parsedWeight !== null && Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : null,
       }
     }
   }

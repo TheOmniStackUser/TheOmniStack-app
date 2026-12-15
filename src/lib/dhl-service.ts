@@ -1614,7 +1614,7 @@ export async function createDhlLabelForOrder(params: {
       returnTrackingNumber,
       returnLabelUrl,
       carrier: 'dhl',
-      ...(setShippingStatusAndWeight ? { totalWeight: plan.weightKg.toFixed(3) } : {}),
+      totalWeight: plan.weightKg.toFixed(3),
       marketplaceConfirmationStatus: order.marketplace === 'manual' ? 'not_applicable' : 'pending',
       updatedAt: new Date(),
     })

@@ -849,7 +849,7 @@ export async function generateDhlLabelsAction(
   }
 }
 
-export async function generateSingleDhlReturnLabelAction(orderId: string) {
+export async function generateSingleDhlReturnLabelAction(orderId: string, weightKg?: number) {
   const auth = await requireAuth()
 
   try {
@@ -970,7 +970,20 @@ export async function generateSingleDhlReturnLabelAction(orderId: string) {
     const customerCountry = toIso3(order.shippingCountry)
     const customerZip = normalizePostalCode(order.shippingZip || '10115', customerCountry)
 
-    const weight = Number(order.totalWeight) > 0 ? Number(order.totalWeight) : (config.defaultWeight ?? 1)
+    const parsedExplicitWeight =
+      weightKg !== undefined && weightKg !== null ? Number(weightKg) : undefined
+
+    if (parsedExplicitWeight !== undefined) {
+      if (!Number.isFinite(parsedExplicitWeight) || parsedExplicitWeight < 0.01 || parsedExplicitWeight > 31.5) {
+        return { error: 'Ungültiges Paketgewicht. Bitte gib ein Gewicht zwischen 0,01 kg und 31,5 kg an.' }
+      }
+    }
+
+    const rawWeight =
+      parsedExplicitWeight !== undefined
+        ? parsedExplicitWeight
+        : (Number(order.totalWeight) > 0 ? Number(order.totalWeight) : (config.defaultWeight ?? 1))
+    const weight = Number(rawWeight.toFixed(3))
 
     const shipmentPayload: any = {
       profile: 'STANDARD_GRUPPENPROFIL',
@@ -1191,11 +1204,14 @@ export async function generateSingleDhlReturnLabelAction(orderId: string) {
     revalidatePath('/orders')
     revalidatePath('/dashboard')
 
+    const formattedWeight = Number(weight.toFixed(2)).toString().replace('.', ',')
+
     return {
       success: true,
       returnTrackingNumber,
       returnLabelUrl,
-      message: `DHL-Retourenlabel erfolgreich erstellt: ${returnTrackingNumber}${confirmationSuffix}`,
+      weightKg: weight,
+      message: `DHL-Retourenlabel (${formattedWeight} kg) erfolgreich erstellt: ${returnTrackingNumber}${confirmationSuffix}`,
     }
   } catch (error) {
     console.error('[DHL Return Action] Error:', error)

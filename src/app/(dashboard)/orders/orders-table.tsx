@@ -18,6 +18,7 @@ import { DecathlonRefundModal } from '@/components/orders/DecathlonRefundModal'
 import { SplitOrderModal } from '@/components/orders/SplitOrderModal'
 import { CancelOrderModal } from '@/components/orders/CancelOrderModal'
 import { CancelAndReissueInvoiceModal } from '@/components/orders/CancelAndReissueInvoiceModal'
+import { DhlReturnLabelModal } from '@/components/orders/DhlReturnLabelModal'
 import {
   US_STATE_CODES,
   isUsShippingCountry,
@@ -538,7 +539,7 @@ export function OrdersTable({
   hasEtsyIntegration?: boolean
   allUniqueCountries?: string[]
   allUniqueMarketplaceCountries?: { marketplace: string | null, country: string | null }[]
-  productCustomsBySku?: Record<string, { hsCode: string | null; countryOfOrigin: string | null }>
+  productCustomsBySku?: Record<string, { hsCode: string | null; countryOfOrigin: string | null; weight?: number | null }>
 }) {
   const configuredDhlProducts = useMemo(() => {
     const activeCodes = new Set<string>()
@@ -637,6 +638,7 @@ export function OrdersTable({
   const [showDhlModal, setShowDhlModal] = useState(false)
   const [dhlSelections, setDhlSelections] = useState<Record<string, DhlOrderSelection>>({})
   const [isGeneratingReturnLabelId, setIsGeneratingReturnLabelId] = useState<string | null>(null)
+  const [dhlReturnLabelModalOrder, setDhlReturnLabelModalOrder] = useState<OrderWithItems | null>(null)
 
   const [isDpdGenerating, setIsDpdGenerating] = useState(false)
   const [showDpdModal, setShowDpdModal] = useState(false)
@@ -2072,18 +2074,62 @@ const filteredOrders = orders;
     })
   }
 
-  const handleGenerateSingleDhlReturnLabel = async (order: OrderWithItems) => {
+  const getSuggestedDhlReturnWeight = (order: OrderWithItems): { weight: number; sourceLabel: string } => {
+    if (order.totalWeight && Number(order.totalWeight) > 0) {
+      return {
+        weight: Math.min(31.5, Math.max(0.01, Number(order.totalWeight))),
+        sourceLabel: 'Bestell-/Versandgewicht',
+      }
+    }
+    if (order.items && order.items.length > 0) {
+      let sumWeight = 0
+      let matchedAny = false
+      for (const item of order.items) {
+        const skuKey = (item.sku || '').trim().toLowerCase()
+        const prod = skuKey ? productCustomsBySku[skuKey] : undefined
+        if (prod?.weight && prod.weight > 0) {
+          const qty = Math.max(1, Math.round(Number(item.quantity) || 1))
+          sumWeight += prod.weight * qty
+          matchedAny = true
+        }
+      }
+      if (matchedAny && sumWeight > 0) {
+        return {
+          weight: Number(Math.min(31.5, Math.max(0.01, sumWeight)).toFixed(3)),
+          sourceLabel: 'Artikelgewicht',
+        }
+      }
+    }
+    const defaultWeight =
+      dhlConfig?.defaultWeight && Number(dhlConfig.defaultWeight) > 0
+        ? Number(dhlConfig.defaultWeight)
+        : 1
+    return {
+      weight: Math.min(31.5, Math.max(0.01, defaultWeight)),
+      sourceLabel: 'DHL-Standardgewicht',
+    }
+  }
+
+  const openDhlReturnLabelModal = (order: OrderWithItems) => {
+    setOpenMenuOrderId(null)
+    setMenuPosition(null)
+    setDhlReturnLabelModalOrder(order)
+  }
+
+  const handleGenerateSingleDhlReturnLabel = async (order: OrderWithItems, weightKg?: number) => {
     setOpenMenuOrderId(null)
     setMenuPosition(null)
     setIsGeneratingReturnLabelId(order.id)
     const newTab = window.open('about:blank', '_blank')
     try {
-      const result = await generateSingleDhlReturnLabelAction(order.id)
+      const result = await generateSingleDhlReturnLabelAction(order.id, weightKg)
       if (result.error) {
         showToast(result.error, 'error')
         if (newTab) newTab.close()
       } else {
+        setDhlReturnLabelModalOrder(null)
         showToast(result.message || 'DHL-Retourenlabel erfolgreich erstellt!', 'success')
+        router.refresh()
         if (result.returnLabelUrl) {
           let base64: string | null = null
           if (result.returnLabelUrl.startsWith('data:application/pdf;base64,')) {
@@ -3539,7 +3585,7 @@ const filteredOrders = orders;
                               {dhlConfig && (
                                 <button
                                   type="button"
-                                  onClick={() => handleGenerateSingleDhlReturnLabel(order)}
+                                  onClick={() => openDhlReturnLabelModal(order)}
                                   disabled={isGeneratingReturnLabelId === order.id}
                                   className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-amber-800 hover:bg-amber-50 transition-colors disabled:opacity-50 whitespace-nowrap font-medium"
                                 >
@@ -4151,7 +4197,7 @@ const filteredOrders = orders;
                                           disabled={isGeneratingReturnLabelId === order.id}
                                           onClick={(e) => {
                                             e.stopPropagation()
-                                            handleGenerateSingleDhlReturnLabel(order)
+                                            openDhlReturnLabelModal(order)
                                           }}
                                           className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-50 border border-amber-200 rounded-lg text-xs font-bold text-amber-800 hover:bg-amber-100 transition-all shadow-sm disabled:opacity-50"
                                           title={order.returnLabelUrl ? "DHL-Retourenlabel erneut erstellen" : "DHL-Retourenlabel erstellen"}
@@ -6708,6 +6754,25 @@ const filteredOrders = orders;
           }}
         />
       )}
+
+      {/* DHL Return Label Weight Modal */}
+      {dhlReturnLabelModalOrder && (() => {
+        const suggestion = getSuggestedDhlReturnWeight(dhlReturnLabelModalOrder)
+        return (
+          <DhlReturnLabelModal
+            key={dhlReturnLabelModalOrder.id}
+            order={dhlReturnLabelModalOrder}
+            isOpen={!!dhlReturnLabelModalOrder}
+            initialWeight={suggestion.weight}
+            weightSourceLabel={suggestion.sourceLabel}
+            isSubmitting={isGeneratingReturnLabelId === dhlReturnLabelModalOrder.id}
+            onClose={() => setDhlReturnLabelModalOrder(null)}
+            onConfirm={(targetOrder, weightKg) =>
+              handleGenerateSingleDhlReturnLabel(targetOrder as OrderWithItems, weightKg)
+            }
+          />
+        )
+      })()}
     </div>
   )
 }
