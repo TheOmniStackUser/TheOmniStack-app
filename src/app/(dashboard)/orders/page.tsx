@@ -502,16 +502,57 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         const reconciled = computeReconciledEbayOrderItems(order)
         if (reconciled) {
           const fixedById = new Map(reconciled.updates.map((u) => [u.item.id, u.netUnit.toFixed(4)]))
-          displayItems = order.items.map((item: any) => {
-            const fixedUnit = fixedById.get(item.id)
-            return fixedUnit ? { ...item, unitPrice: fixedUnit } : item
-          })
-          const newSub = reconciled.updates.reduce(
-            (sum, u) => sum + parseFloat(u.netUnit.toFixed(4)) * u.qty,
-            0
-          )
-          displaySubtotal = newSub.toFixed(2)
-          displayTax = (reconciled.rawTotal - newSub).toFixed(2)
+          if (reconciled.rawDeliveryCost > 0 && reconciled.existingShippingItem) {
+            fixedById.set(reconciled.existingShippingItem.id, reconciled.shippingNetUnit.toFixed(4))
+          }
+          if (reconciled.rawOrderDiscount < -0.001 && reconciled.existingDiscountItem) {
+            fixedById.set(reconciled.existingDiscountItem.id, reconciled.discountNetUnit.toFixed(4))
+          }
+
+          displayItems = order.items
+            .filter((item: any) => {
+              const upper = (item.sku || '').trim().toUpperCase()
+              if (upper === 'SHIPPING' && !(reconciled.rawDeliveryCost > 0)) return false
+              if (upper === 'DISCOUNT' && !(reconciled.rawOrderDiscount < -0.001)) return false
+              return true
+            })
+            .map((item: any) => {
+              const fixedUnit = fixedById.get(item.id)
+              return fixedUnit ? { ...item, unitPrice: fixedUnit } : item
+            })
+
+          if (reconciled.rawDeliveryCost > 0 && !reconciled.existingShippingItem) {
+            displayItems.push({
+              id: `reconciled-${order.id}-shipping`,
+              orderId: order.id,
+              companyId: order.companyId,
+              position: String(displayItems.length),
+              sku: 'SHIPPING',
+              asin: null,
+              title: 'Versandkosten',
+              quantity: '1.00',
+              unitPrice: reconciled.shippingNetUnit.toFixed(4),
+              taxRate: reconciled.shippingTaxRate.toFixed(4),
+            } as any)
+          }
+
+          if (reconciled.rawOrderDiscount < -0.001 && !reconciled.existingDiscountItem) {
+            displayItems.push({
+              id: `reconciled-${order.id}-discount`,
+              orderId: order.id,
+              companyId: order.companyId,
+              position: String(displayItems.length),
+              sku: 'DISCOUNT',
+              asin: null,
+              title: 'Rabatt',
+              quantity: '1.00',
+              unitPrice: reconciled.discountNetUnit.toFixed(4),
+              taxRate: reconciled.discountTaxRate.toFixed(4),
+            } as any)
+          }
+
+          displaySubtotal = reconciled.subtotalAmount.toFixed(2)
+          displayTax = reconciled.taxAmount.toFixed(2)
         }
       } else if (order.marketplace === 'shopify') {
         const reconciled = computeReconciledShopifyOrderItems(order)

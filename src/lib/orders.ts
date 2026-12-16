@@ -1,4 +1,5 @@
 import { get2LetterCountryCode } from './countries'
+import { calculateGrossAnchoredTotals } from './invoice-totals'
 
 /**
  * Checks whether an order is an Amazon order destined for Switzerland (CH).
@@ -194,6 +195,55 @@ export function isOrderExcludedFromRevenue(order: OrderLikeForFlags | null | und
   return getOrderReplacementDetails(order).excludedFromRevenue
 }
 
+/**
+ * Computes the actual net shipping cost paid by the buyer for an eBay Fulfillment API order.
+ * eBay's `pricingSummary.deliveryCost` reports the un-discounted shipping sum (e.g. 4 x 9.99 = 39.96)
+ * while `pricingSummary.deliveryDiscount` carries the combined-shipping discount as a negative value
+ * (e.g. -29.97). Applying the discount yields the true shipping charge (9.99).
+ */
+export function computeEbayNetDeliveryCost(rawOrder: any): number {
+  const ps = rawOrder?.pricingSummary
+  if (ps?.deliveryCost?.value !== undefined && ps?.deliveryCost?.value !== null) {
+    const grossDelivery = parseFloat(String(ps.deliveryCost.value))
+    if (Number.isFinite(grossDelivery)) {
+      const rawDiscount = parseFloat(String(ps.deliveryDiscount?.value ?? '0'))
+      const validDiscount = Number.isFinite(rawDiscount) ? rawDiscount : 0
+      const signedDiscount = validDiscount > 0 ? -validDiscount : validDiscount
+      return Math.max(0, Math.round((grossDelivery + signedDiscount) * 100) / 100)
+    }
+  }
+
+  // Fallback: sum per-line-item shippingCost (already net of line-item shipping discount)
+  if (Array.isArray(rawOrder?.lineItems)) {
+    const summed = rawOrder.lineItems.reduce((sum: number, li: any) => {
+      const sc = parseFloat(String(li?.deliveryCost?.shippingCost?.value ?? '0'))
+      return sum + (Number.isFinite(sc) ? sc : 0)
+    }, 0)
+    return Math.max(0, Math.round(summed * 100) / 100)
+  }
+
+  return 0
+}
+
+/**
+ * Computes an order-level eBay price discount (negative gross amount) when present in
+ * `pricingSummary.priceDiscount` and not already reflected via line-level `discountedLineItemCost`.
+ */
+export function computeEbayOrderLevelDiscount(rawOrder: any): number {
+  const lineItems = Array.isArray(rawOrder?.lineItems) ? rawOrder.lineItems : []
+  const hasLineLevelDiscount = lineItems.some(
+    (li: any) =>
+      li?.discountedLineItemCost?.value !== undefined &&
+      li?.discountedLineItemCost?.value !== null
+  )
+  if (hasLineLevelDiscount) return 0
+
+  const rawDiscount = parseFloat(String(rawOrder?.pricingSummary?.priceDiscount?.value ?? '0'))
+  if (!Number.isFinite(rawDiscount) || Math.abs(rawDiscount) <= 0.001) return 0
+  const signed = rawDiscount > 0 ? -rawDiscount : rawDiscount
+  return Math.round(signed * 100) / 100
+}
+
 export function computeReconciledEbayOrderItems<
   T extends {
     id: string
@@ -205,6 +255,8 @@ export function computeReconciledEbayOrderItems<
 >(order: {
   marketplace?: string | null
   totalAmount?: string | null
+  subtotalAmount?: string | null
+  taxAmount?: string | null
   rawPayload?: any
   items?: T[]
 }): {
@@ -216,8 +268,16 @@ export function computeReconciledEbayOrderItems<
     taxRate: number
   }>
   rawDeliveryCost: number
+  rawOrderDiscount: number
   rawTotal: number
   existingShippingItem?: T
+  existingDiscountItem?: T
+  shippingTaxRate: number
+  shippingNetUnit: number
+  discountTaxRate: number
+  discountNetUnit: number
+  subtotalAmount: number
+  taxAmount: number
   currentItemsGross: number
   dominantTaxRate: number
 } | null {
@@ -234,12 +294,25 @@ export function computeReconciledEbayOrderItems<
     0
   )
 
-  if (Math.abs(currentItemsGross - rawTotal) <= 0.05) return null
+  const hasOrderSubAndTax =
+    order.subtotalAmount !== null &&
+    order.subtotalAmount !== undefined &&
+    order.taxAmount !== null &&
+    order.taxAmount !== undefined
+  const orderTotalsDiverge =
+    hasOrderSubAndTax &&
+    Math.abs(parseFloat(order.subtotalAmount!) + parseFloat(order.taxAmount!) - rawTotal) > 0.03
 
-  const nonShippingDbItems = items.filter((i) => (i.sku || '').toUpperCase() !== 'SHIPPING')
-  const existingShippingItem = items.find((i) => (i.sku || '').toUpperCase() === 'SHIPPING')
+  if (Math.abs(currentItemsGross - rawTotal) <= 0.05 && !orderTotalsDiverge) return null
 
-  if (nonShippingDbItems.length !== raw.lineItems.length) return null
+  const nonAuxiliaryDbItems = items.filter((i) => {
+    const upper = (i.sku || '').trim().toUpperCase()
+    return upper !== 'SHIPPING' && upper !== 'DISCOUNT'
+  })
+  const existingShippingItem = items.find((i) => (i.sku || '').trim().toUpperCase() === 'SHIPPING')
+  const existingDiscountItem = items.find((i) => (i.sku || '').trim().toUpperCase() === 'DISCOUNT')
+
+  if (nonAuxiliaryDbItems.length !== raw.lineItems.length) return null
 
   const usedIds = new Set<string>()
   const updates: Array<{
@@ -254,8 +327,8 @@ export function computeReconciledEbayOrderItems<
     const li = raw.lineItems[idx]
     const rawSku = String(li.sku || li.legacyItemId || '')
     const matched =
-      nonShippingDbItems.find((ci) => !usedIds.has(ci.id) && ci.sku === rawSku) ||
-      nonShippingDbItems.find((ci, i) => !usedIds.has(ci.id) && i === idx)
+      nonAuxiliaryDbItems.find((ci) => !usedIds.has(ci.id) && ci.sku === rawSku) ||
+      nonAuxiliaryDbItems.find((ci, i) => !usedIds.has(ci.id) && i === idx)
 
     if (!matched) return null
     usedIds.add(matched.id)
@@ -263,7 +336,7 @@ export function computeReconciledEbayOrderItems<
     const qty = Math.max(1, parseInt(String(li.quantity || '1'), 10))
     if (Math.abs(parseFloat(matched.quantity) - qty) > 0.001) return null
 
-    const lineCost = parseFloat(li.discountedLineItemCost?.value || li.lineItemCost?.value || '0')
+    const lineCost = parseFloat(li.discountedLineItemCost?.value ?? li.lineItemCost?.value ?? '0')
     if (!(lineCost >= 0)) return null
 
     const grossUnit = lineCost / qty
@@ -273,19 +346,75 @@ export function computeReconciledEbayOrderItems<
     updates.push({ item: matched, qty, grossUnit, netUnit, taxRate })
   }
 
-  const rawDeliveryCost = parseFloat(raw.pricingSummary?.deliveryCost?.value || '0')
+  const rawDeliveryCost = computeEbayNetDeliveryCost(raw)
+  const rawOrderDiscount = computeEbayOrderLevelDiscount(raw)
   const expectedGross =
     updates.reduce((sum, u) => sum + u.grossUnit * u.qty, 0) +
-    (rawDeliveryCost > 0 ? rawDeliveryCost : 0)
+    (rawDeliveryCost > 0 ? rawDeliveryCost : 0) +
+    (rawOrderDiscount < -0.001 ? rawOrderDiscount : 0)
 
   if (Math.abs(expectedGross - rawTotal) > 0.05) return null
+
+  // Determine dominant product tax rate by gross value (German VAT Nebenleistung rule)
+  const grossByRate = new Map<number, number>()
+  for (const u of updates) {
+    grossByRate.set(u.taxRate, (grossByRate.get(u.taxRate) || 0) + Math.max(0, u.grossUnit * u.qty))
+  }
+  let dominantTaxRate = updates[0]?.taxRate ?? 0.19
+  let maxRateGross = -1
+  for (const [rate, gross] of grossByRate.entries()) {
+    if (gross > maxRateGross) {
+      maxRateGross = gross
+      dominantTaxRate = rate
+    }
+  }
+
+  const parsedShipTax = existingShippingItem ? parseFloat(existingShippingItem.taxRate) : NaN
+  const shippingTaxRate = Number.isFinite(parsedShipTax) ? parsedShipTax : dominantTaxRate
+  const shippingNetUnit = rawDeliveryCost > 0 ? rawDeliveryCost / (1 + shippingTaxRate) : 0
+
+  const parsedDiscTax = existingDiscountItem ? parseFloat(existingDiscountItem.taxRate) : NaN
+  const discountTaxRate = Number.isFinite(parsedDiscTax) ? parsedDiscTax : dominantTaxRate
+  const discountNetUnit = rawOrderDiscount < -0.001 ? rawOrderDiscount / (1 + discountTaxRate) : 0
+
+  const taxableLines = updates.map((u) => ({
+    quantity: u.qty,
+    unitPrice: parseFloat(u.netUnit.toFixed(4)),
+    taxRate: u.taxRate,
+  }))
+  if (rawDeliveryCost > 0) {
+    taxableLines.push({
+      quantity: 1,
+      unitPrice: parseFloat(shippingNetUnit.toFixed(4)),
+      taxRate: shippingTaxRate,
+    })
+  }
+  if (rawOrderDiscount < -0.001) {
+    taxableLines.push({
+      quantity: 1,
+      unitPrice: parseFloat(discountNetUnit.toFixed(4)),
+      taxRate: discountTaxRate,
+    })
+  }
+
+  const anchored = calculateGrossAnchoredTotals(taxableLines, {
+    targetGrossTotal: rawTotal,
+  })
 
   return {
     updates,
     rawDeliveryCost,
+    rawOrderDiscount,
     rawTotal,
     existingShippingItem,
+    existingDiscountItem,
+    shippingTaxRate,
+    shippingNetUnit,
+    discountTaxRate,
+    discountNetUnit,
+    subtotalAmount: anchored.subtotalAmount,
+    taxAmount: anchored.taxAmount,
     currentItemsGross,
-    dominantTaxRate: updates[0]?.taxRate ?? 0.19,
+    dominantTaxRate,
   }
 }

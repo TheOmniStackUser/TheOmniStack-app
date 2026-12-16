@@ -4,6 +4,7 @@ import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { orders } from '@/db/schema/orders'
 import { eq, and } from 'drizzle-orm'
 import { normalizePostalCode } from '@/lib/postal-codes'
+import { computeEbayNetDeliveryCost, computeEbayOrderLevelDiscount } from '@/lib/orders'
 
 export class EbayAdapter implements MarketplaceAdapter {
   readonly marketplace = 'ebay'
@@ -76,13 +77,24 @@ export class EbayAdapter implements MarketplaceAdapter {
         }
       })
 
-      const deliveryCost = parseFloat(order.pricingSummary?.deliveryCost?.value || '0')
+      const deliveryCost = computeEbayNetDeliveryCost(order)
       if (deliveryCost > 0) {
         items.push({
           sku: 'SHIPPING',
           title: 'Versandkosten',
           quantity: 1,
           unitPrice: deliveryCost,
+          taxRate: undefined,
+        })
+      }
+
+      const orderDiscount = computeEbayOrderLevelDiscount(order)
+      if (orderDiscount < -0.001) {
+        items.push({
+          sku: 'DISCOUNT',
+          title: 'Rabatt',
+          quantity: 1,
+          unitPrice: orderDiscount,
           taxRate: undefined,
         })
       }

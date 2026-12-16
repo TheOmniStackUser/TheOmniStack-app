@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm'
 import { orders, orderItems } from '../src/db/schema/orders'
 import { invoices, invoiceItems } from '../src/db/schema/invoices'
 import { regenerateInvoicePdf } from '../src/lib/invoice-service'
+import { computeEbayNetDeliveryCost } from '../src/lib/orders'
 
 const COMPANY_ID = '8b079980-2c1a-4cfb-82bd-30f95c5cb339'
 
@@ -19,7 +20,7 @@ async function main() {
     if (!raw) continue
 
     const rawTotal = parseFloat(raw.pricingSummary?.total?.value || '0')
-    const rawDeliveryCost = parseFloat(raw.pricingSummary?.deliveryCost?.value || '0')
+    const rawDeliveryCost = computeEbayNetDeliveryCost(raw)
     const lineItems = raw.lineItems || []
 
     const currentItems = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id))

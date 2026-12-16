@@ -182,10 +182,17 @@ async function reconcileEbayOrderItemsIfNeeded(
   const {
     updates,
     rawDeliveryCost,
+    rawOrderDiscount,
     rawTotal,
     existingShippingItem,
+    existingDiscountItem,
+    shippingTaxRate,
+    shippingNetUnit,
+    discountTaxRate,
+    discountNetUnit,
+    subtotalAmount,
+    taxAmount,
     currentItemsGross,
-    dominantTaxRate,
   } = reconciled
 
   console.warn(
@@ -201,16 +208,9 @@ async function reconcileEbayOrderItemsIfNeeded(
     u.item.unitPrice = fixedUnitStr
   }
 
-  let shippingNetTotal = 0
   if (rawDeliveryCost > 0) {
-    const shippingTaxRate = existingShippingItem
-      ? parseFloat(existingShippingItem.taxRate || String(dominantTaxRate))
-      : dominantTaxRate
-    const shippingNetUnit = rawDeliveryCost / (1 + shippingTaxRate)
-    shippingNetTotal = shippingNetUnit
-
+    const fixedShipStr = shippingNetUnit.toFixed(4)
     if (existingShippingItem) {
-      const fixedShipStr = shippingNetUnit.toFixed(4)
       await dbClient
         .update(orderItems)
         .set({ unitPrice: fixedShipStr })
@@ -226,7 +226,7 @@ async function reconcileEbayOrderItemsIfNeeded(
           sku: 'SHIPPING',
           title: 'Versandkosten',
           quantity: '1.00',
-          unitPrice: shippingNetUnit.toFixed(4),
+          unitPrice: fixedShipStr,
           taxRate: shippingTaxRate.toFixed(4),
         })
         .returning()
@@ -234,24 +234,57 @@ async function reconcileEbayOrderItemsIfNeeded(
         order.items.push(insertedShipping)
       }
     }
+  } else if (existingShippingItem) {
+    await dbClient
+      .delete(orderItems)
+      .where(eq(orderItems.id, existingShippingItem.id))
+    order.items = (order.items || []).filter((i: any) => i.id !== existingShippingItem.id)
   }
 
-  const newSubtotal =
-    updates.reduce((sum, u) => sum + parseFloat(u.netUnit.toFixed(4)) * u.qty, 0) +
-    shippingNetTotal
-  const newTax = rawTotal - newSubtotal
+  if (rawOrderDiscount < -0.001) {
+    const fixedDiscStr = discountNetUnit.toFixed(4)
+    if (existingDiscountItem) {
+      await dbClient
+        .update(orderItems)
+        .set({ unitPrice: fixedDiscStr })
+        .where(eq(orderItems.id, existingDiscountItem.id))
+      existingDiscountItem.unitPrice = fixedDiscStr
+    } else {
+      const [insertedDiscount] = await dbClient
+        .insert(orderItems)
+        .values({
+          orderId: order.id,
+          companyId,
+          position: String((order.items || []).length),
+          sku: 'DISCOUNT',
+          title: 'Rabatt',
+          quantity: '1.00',
+          unitPrice: fixedDiscStr,
+          taxRate: discountTaxRate.toFixed(4),
+        })
+        .returning()
+      if (insertedDiscount) {
+        order.items.push(insertedDiscount)
+      }
+    }
+  } else if (existingDiscountItem) {
+    await dbClient
+      .delete(orderItems)
+      .where(eq(orderItems.id, existingDiscountItem.id))
+    order.items = (order.items || []).filter((i: any) => i.id !== existingDiscountItem.id)
+  }
 
   await dbClient
     .update(orders)
     .set({
-      subtotalAmount: newSubtotal.toFixed(2),
-      taxAmount: newTax.toFixed(2),
+      subtotalAmount: subtotalAmount.toFixed(2),
+      taxAmount: taxAmount.toFixed(2),
       totalAmount: rawTotal.toFixed(2),
     })
     .where(eq(orders.id, order.id))
 
-  order.subtotalAmount = newSubtotal.toFixed(2)
-  order.taxAmount = newTax.toFixed(2)
+  order.subtotalAmount = subtotalAmount.toFixed(2)
+  order.taxAmount = taxAmount.toFixed(2)
   order.totalAmount = rawTotal.toFixed(2)
 }
 
