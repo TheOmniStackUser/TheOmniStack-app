@@ -6,8 +6,8 @@ import crypto from 'crypto'
 import { cookies } from 'next/headers'
 import { revalidatePath } from 'next/cache'
 
-const ETSY_CLIENT_ID = 'c5j4zwilbc679dv552svbzbi'
-const ETSY_CLIENT_SECRET = 'pp0wbvvv22'
+const ETSY_CLIENT_ID = process.env.ETSY_CLIENT_ID || 'c5j4zwilbc679dv552svbzbi'
+const ETSY_CLIENT_SECRET = process.env.ETSY_CLIENT_SECRET || 'pp0wbvvv22'
 
 export async function GET(request: NextRequest) {
   const url = new URL(request.url)
@@ -48,7 +48,7 @@ async function handleConnect(request: NextRequest) {
   })
 
   const redirectUri = `${url.origin}/api/auth/etsy`
-  const scope = 'transactions_r transactions_w listings_r listings_w profile_r shops_r address_r'
+  const scope = 'transactions_r transactions_w listings_r profile_r shops_r address_r'
 
   const authUrl = new URL('https://www.etsy.com/oauth/connect')
   authUrl.searchParams.set('response_type', 'code')

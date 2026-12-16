@@ -33,6 +33,9 @@ export function EtsyIntegrationForm({
             </a>
             {isConnected && <DisconnectButton type="etsy" />}
           </div>
+          <p className="text-[11px] text-orange-900/70 pt-1">
+            The term &apos;Etsy&apos; is a trademark of Etsy, Inc. This application uses the Etsy API but is not endorsed or certified by Etsy, Inc.
+          </p>
         </div>
       </div>
     </div>

@@ -127,9 +127,17 @@ export class EtsyAdapter implements MarketplaceAdapter {
     const accessToken = await this.getAccessToken(integration)
     const shopId = await this.getShopId(integration.clientId!, integration.clientSecret!, accessToken, integration)
 
+    const normalizedCarrier = (() => {
+      const upper = (carrier || '').trim().toUpperCase()
+      if (upper === 'DHL' || upper.includes('DHL')) return 'DHL'
+      if (upper === 'HERMES' || upper.includes('HERMES')) return 'Hermes Germany'
+      if (upper === 'DPD' || upper.includes('DPD')) return 'DPD Germany'
+      return carrier || 'other'
+    })()
+
     const payload = new URLSearchParams({
       tracking_code: trackingNumber,
-      carrier_name: carrier
+      carrier_name: normalizedCarrier,
     })
 
     const endpoint = `${this.baseUrl}/shops/${shopId}/receipts/${marketplaceOrderId}/tracking`

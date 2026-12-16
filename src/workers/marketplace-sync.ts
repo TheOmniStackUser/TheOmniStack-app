@@ -1933,6 +1933,30 @@ export async function persistOrders(
     }
 
     if (existingOrder) {
+      // Backfill missing shipping address / email if previously synced without PII (e.g. Etsy prior to commercial approval)
+      const incomingStreet = (order.shippingAddress.street || '').trim()
+      if (!existingOrder.shippingStreet?.trim() && incomingStreet) {
+        const backfilledCountry = get2LetterCountryCode(order.shippingAddress.country) || existingOrder.shippingCountry || 'DE'
+        const backfillUpdate: Record<string, any> = {
+          shippingStreet: incomingStreet,
+          shippingCity: order.shippingAddress.city || existingOrder.shippingCity || '',
+          shippingZip: normalizePostalCode(order.shippingAddress.zip, backfilledCountry) || existingOrder.shippingZip || '',
+          shippingCountry: backfilledCountry,
+          rawPayload: order.rawPayload,
+          updatedAt: new Date(),
+        }
+        if (order.shippingAddress.name && !existingOrder.shippingName?.trim()) {
+          backfillUpdate.shippingName = order.shippingAddress.name
+        }
+        if (order.buyer.email && !existingOrder.buyerEmail?.trim()) {
+          backfillUpdate.buyerEmail = order.buyer.email
+        }
+        await db.update(orders)
+          .set(backfillUpdate)
+          .where(eq(orders.id, existingOrder.id))
+        affected++
+      }
+
       // Restore archived order if manual sync
       if (isManualSync && existingOrder.isArchived) {
         await db.update(orders)
