@@ -29,6 +29,7 @@ export const systemServicesEnum = pgEnum('system_service', [
   'woocommerce',
   'shopware',
   'dpd',
+  'galaxus',
 ])
 
 export const serviceNamesMap: Record<string, string> = {
@@ -52,6 +53,7 @@ export const serviceNamesMap: Record<string, string> = {
   'ebay': 'eBay',
   'woocommerce': 'WooCommerce',
   'shopware': 'Shopware',
+  'galaxus': 'Galaxus (DE)',
 }
 
 export type ServiceCategory = 'platform' | 'marketplace' | 'shipping' | 'shop'
@@ -112,6 +114,7 @@ export const serviceCategoryMap: Record<string, ServiceCategory> = {
   mirakl_decathlon_eu: 'marketplace',
   mirakl_mediamarkt: 'marketplace',
   mirakl_custom: 'marketplace',
+  galaxus: 'marketplace',
   shopify: 'shop',
   shopware: 'shop',
   woocommerce: 'shop',
@@ -141,6 +144,7 @@ export const serviceBrandMap: Record<string, { badgeText: string; bgClass: strin
   dhl: { badgeText: 'DHL', bgClass: 'bg-amber-400/20 border-amber-400/40', textClass: 'text-amber-800' },
   hermes: { badgeText: 'Hermes', bgClass: 'bg-sky-500/10 border-sky-500/30', textClass: 'text-[#005A9C]' },
   dpd: { badgeText: 'DPD', bgClass: 'bg-rose-500/10 border-rose-500/30', textClass: 'text-rose-700' },
+  galaxus: { badgeText: 'Galaxus', bgClass: 'bg-slate-900/10 border-slate-900/30', textClass: 'text-slate-900' },
 }
 
 

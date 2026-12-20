@@ -58,6 +58,8 @@ export async function getActiveIntegrationsList() {
       value = `shopify_${integration.id}`
     } else if (integration.type === 'etsy') {
       label = 'Etsy'
+    } else if (integration.type === 'galaxus') {
+      label = 'Galaxus (DE)'
     }
 
     return { label, value }
@@ -126,7 +128,7 @@ export async function triggerManualSyncAction(data: { marketplace: string, fromD
     if (data.marketplace !== 'all') {
       activeIntegrations = allActiveIntegrations.filter(integration => {
         if (data.marketplace === 'group_direct') {
-          return ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy'].includes(integration.type)
+          return ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus'].includes(integration.type)
         } else if (data.marketplace === 'group_decathlon') {
           const customName = ((integration.metadata as any)?.customName || '').toLowerCase()
           return integration.type === 'mirakl_decathlon' || integration.type === 'mirakl_decathlon_eu' || customName.startsWith('decathlon')
@@ -137,7 +139,7 @@ export async function triggerManualSyncAction(data: { marketplace: string, fromD
           const customName = ((integration.metadata as any)?.customName || '').toLowerCase()
           const isDecathlon = integration.type === 'mirakl_decathlon' || integration.type === 'mirakl_decathlon_eu' || customName.startsWith('decathlon')
           const isSecretSales = customName.startsWith('secret sales')
-          const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy'].includes(integration.type)
+          const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus'].includes(integration.type)
           return !isDecathlon && !isSecretSales && !isDirect
         } else if (data.marketplace.startsWith('mirakl_custom_')) {
           return integration.id === data.marketplace.replace('mirakl_custom_', '')

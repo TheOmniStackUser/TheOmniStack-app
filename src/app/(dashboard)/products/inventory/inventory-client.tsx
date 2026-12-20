@@ -81,6 +81,7 @@ function formatMarketplaceName(name: string): string {
     mirakl_custom: 'Mirakl Custom',
     woocommerce: 'WooCommerce',
     shopware: 'Shopware',
+    galaxus: 'Galaxus (DE)',
   }
   return map[name.toLowerCase()] || name
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ORDERRESPONSE xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.opentrans.org/XMLSchema/2.1" version="2.1">
+	<ORDERRESPONSE_HEADER>
+		...
+	</ORDERRESPONSE_HEADER>
+	<ORDERRESPONSE_ITEM_LIST>
+		...
+	</ORDERRESPONSE_ITEM_LIST>
+</ORDERRESPONSE>

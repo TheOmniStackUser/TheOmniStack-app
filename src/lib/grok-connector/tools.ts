@@ -157,6 +157,7 @@ function normalizeMarketplace(m?: string | null): string {
   if (lower.includes('decathlon')) return 'decathlon'
   if (lower.includes('aboutyou') || lower.includes('about you')) return 'aboutyou'
   if (lower.includes('ebay')) return 'ebay'
+  if (lower.includes('galaxus')) return 'galaxus'
   return lower.replace(/[^a-z0-9]/g, '')
 }
 

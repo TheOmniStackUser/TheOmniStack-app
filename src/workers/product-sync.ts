@@ -274,6 +274,7 @@ export async function syncProductsForCompany(companyId: string, integrationId?: 
         'shopify': 'Shopify',
         'woocommerce': 'WooCommerce',
         'shopware': 'Shopware',
+        'galaxus': 'Galaxus (DE)',
         'mirakl_custom': 'Marktplatz'
       }
       const shopifyName = integration.type === 'shopify' ? getShopifyStoreName(integration) : null
@@ -629,6 +630,7 @@ export async function pushUpdatesToMarketplaces(
       'shopify': 'Shopify',
       'woocommerce': 'WooCommerce',
       'shopware': 'Shopware',
+      'galaxus': 'Galaxus (DE)',
       'mirakl_custom': 'Limango'
     }
     const shopifyName = marketplace === 'shopify' ? getShopifyStoreName(integration) : null

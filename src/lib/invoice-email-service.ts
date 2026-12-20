@@ -104,7 +104,7 @@ export async function autoSendInvoiceEmailForOrder(options: AutoSendInvoiceEmail
 
     // 6. Resolve recipient email
     const recipientEmail = (order.buyerEmail || invoice.recipientEmail || '').trim()
-    if (!recipientEmail || !recipientEmail.includes('@')) {
+    if (!recipientEmail || !recipientEmail.includes('@') || /^noreply@galaxus\.(ch|de)$/i.test(recipientEmail)) {
       console.log(`[Auto-Invoice-Email] No valid customer email found for order ${order.marketplaceOrderId || order.id}. Skipping dispatch.`)
       return { success: false, skipped: true, reason: 'No valid recipient email address.' }
     }

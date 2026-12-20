@@ -54,6 +54,7 @@ export function formatChannelDisplayName(integration: {
     shopify: 'Shopify',
     woocommerce: 'WooCommerce',
     shopware: 'Shopware',
+    galaxus: 'Galaxus (DE)',
     mirakl_custom: 'Marktplatz',
   }
 
@@ -363,6 +364,7 @@ export function calculateChannelPrice(params: {
 
   const isKaufland = rule.marketplace === 'kaufland' || rule.channel === 'kaufland'
   const isAboutYou = rule.marketplace === 'aboutyou' || rule.channel === 'aboutyou'
+  const isGalaxus = rule.marketplace === 'galaxus' || rule.channel === 'galaxus'
 
   let payload: Record<string, any>
   if (isKaufland) {
@@ -377,6 +379,16 @@ export function calculateChannelPrice(params: {
       currency: 'EUR',
       retail_price: finalRegularPrice,
       sale_price: finalReducedPrice !== null && finalReducedPrice > 0 ? finalReducedPrice : null,
+    }
+  } else if (isGalaxus) {
+    const galaxusVat = Number((params.integration.metadata as any)?.galaxus?.vatRate)
+    const vatPct = !isNaN(galaxusVat) && galaxusVat >= 0 ? galaxusVat : 19
+    const netPrice = vatPct > 0 ? finalPrice / (1 + vatPct / 100) : finalPrice
+    payload = {
+      ProviderKey: mapping?.marketplaceSku || product.sku,
+      PriceExclVat_EUR: Number(netPrice.toFixed(4)),
+      ...(finalMsrp !== null ? { SuggestedRetailPriceInclVat_EUR: finalMsrp } : {}),
+      VatRatePercentage: vatPct,
     }
   } else {
     payload = {

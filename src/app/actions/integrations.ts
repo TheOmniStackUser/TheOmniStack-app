@@ -1066,19 +1066,407 @@ export async function disconnectIntegrationAction(type: string, id?: string) {
         )
       )
   } else {
-    await db
-      .update(marketplaceIntegrations)
-      .set({ isActive: false, accessToken: null, refreshToken: null, clientSecret: null })
-      .where(
-        and(
-          eq(marketplaceIntegrations.companyId, activeCompanyId),
-          eq(marketplaceIntegrations.type, type as any)
+    if (type === 'galaxus') {
+      const [existing] = await db
+        .select({ id: marketplaceIntegrations.id, metadata: marketplaceIntegrations.metadata })
+        .from(marketplaceIntegrations)
+        .where(
+          and(
+            eq(marketplaceIntegrations.companyId, activeCompanyId),
+            eq(marketplaceIntegrations.type, 'galaxus')
+          )
         )
-      )
+        .limit(1)
+      if (existing) {
+        const meta = (existing.metadata as Record<string, any>) || {}
+        const g = (meta.galaxus as Record<string, any>) || {}
+        await db
+          .update(marketplaceIntegrations)
+          .set({
+            isActive: false,
+            clientSecret: null,
+            metadata: {
+              ...meta,
+              galaxus: { ...g, encryptedPrivateKey: null, encryptedPassphrase: null },
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(marketplaceIntegrations.id, existing.id))
+      }
+    } else {
+      await db
+        .update(marketplaceIntegrations)
+        .set({ isActive: false, accessToken: null, refreshToken: null, clientSecret: null })
+        .where(
+          and(
+            eq(marketplaceIntegrations.companyId, activeCompanyId),
+            eq(marketplaceIntegrations.type, type as any)
+          )
+        )
+    }
   }
 
   revalidatePath('/integrations')
   return { success: true }
+}
+
+// ─── Galaxus (DE) ─────────────────────────────────────────────────────────────
+const GalaxusIntegrationSchema = z.object({
+  host: z.string().trim().min(1, { message: 'SFTP Host ist erforderlich.' }).default('ftp.digitecgalaxus.ch'),
+  port: z.coerce.number().int().min(1).max(65535).default(22),
+  username: z.string().trim().min(1, { message: 'SFTP Benutzername ist erforderlich.' }),
+  password: z.string().optional().transform((v) => (v ? v : '')),
+  sshPrivateKey: z.string().optional().transform((v) => (v ? v.trim() : '')),
+  sshPassphrase: z.string().optional().transform((v) => (v ? v : '')),
+  providerName: z.string().trim().min(1, { message: 'ProviderName (für Feed-Dateinamen) ist erforderlich.' }),
+  supplierId: z.string().trim().min(1, { message: 'SupplierId (für EDI-Dateinamen) ist erforderlich.' }),
+  environment: z.enum(['sandbox', 'production']).default('sandbox'),
+  productFeedDir: z.string().trim().min(1).default('/ProductData'),
+  ediInboundDir: z.string().trim().min(1),
+  ediOutboundDir: z.string().trim().min(1),
+  currency: z.enum(['EUR', 'CHF']).default('EUR'),
+  vatRate: z.coerce.number().min(0).max(50).default(19),
+  syncStockPrice: z.boolean().default(true),
+  syncProductData: z.boolean().default(true),
+  syncOrders: z.boolean().default(true),
+  deleteProcessedEdi: z.boolean().default(true),
+  autoOrderResponse: z.boolean().default(true),
+  defaultLeadTimeDays: z.string().optional().transform((v) => (v && v.trim() !== '' ? Number(v) : undefined)),
+  defaultRestockTimeDays: z.string().optional().transform((v) => (v && v.trim() !== '' ? Number(v) : undefined)),
+  weeeNumber: z.string().optional().transform((v) => (v ? v.trim() : undefined)),
+})
+
+export async function saveGalaxusIntegrationAction(
+  _state: IntegrationFormState,
+  formData: FormData
+): Promise<IntegrationFormState> {
+  const auth = await requireAuth()
+
+  const { ensureGalaxusTablesExist } = await import('@/db/ensure-galaxus-tables')
+  await ensureGalaxusTablesExist()
+
+  const envVal = formData.get('environment') === 'production' ? 'production' : 'sandbox'
+  const { getDefaultGalaxusEdiDirs, normalizeSftpDir } = await import('@/lib/galaxus-config')
+  const defaultDirs = getDefaultGalaxusEdiDirs(envVal)
+
+  const validated = GalaxusIntegrationSchema.safeParse({
+    host: formData.get('host') || 'ftp.digitecgalaxus.ch',
+    port: formData.get('port') || 22,
+    username: formData.get('username'),
+    password: formData.get('password') || '',
+    sshPrivateKey: formData.get('sshPrivateKey') || '',
+    sshPassphrase: formData.get('sshPassphrase') || '',
+    providerName: formData.get('providerName'),
+    supplierId: formData.get('supplierId'),
+    environment: envVal,
+    productFeedDir: formData.get('productFeedDir') || '/ProductData',
+    ediInboundDir: formData.get('ediInboundDir') || defaultDirs.ediInboundDir,
+    ediOutboundDir: formData.get('ediOutboundDir') || defaultDirs.ediOutboundDir,
+    currency: formData.get('currency') || 'EUR',
+    vatRate: formData.get('vatRate') ?? 19,
+    syncStockPrice: formData.get('syncStockPrice') === 'true' || formData.get('syncStockPrice') === 'on',
+    syncProductData: formData.get('syncProductData') === 'true' || formData.get('syncProductData') === 'on',
+    syncOrders: formData.get('syncOrders') === 'true' || formData.get('syncOrders') === 'on',
+    deleteProcessedEdi: formData.get('deleteProcessedEdi') === 'true' || formData.get('deleteProcessedEdi') === 'on',
+    autoOrderResponse: formData.get('autoOrderResponse') === 'true' || formData.get('autoOrderResponse') === 'on',
+    defaultLeadTimeDays: formData.get('defaultLeadTimeDays') || '',
+    defaultRestockTimeDays: formData.get('defaultRestockTimeDays') || '',
+    weeeNumber: formData.get('weeeNumber') || '',
+  })
+
+  if (!validated.success) {
+    return { errors: validated.error.flatten().fieldErrors }
+  }
+
+  const data = validated.data
+  const { encryptSecret } = await import('@/lib/secret-crypto')
+  const { clearGalaxusAuthCooldown } = await import('@/lib/galaxus-sftp')
+
+  const [existing] = await db
+    .select()
+    .from(marketplaceIntegrations)
+    .where(
+      and(
+        eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+        eq(marketplaceIntegrations.type, 'galaxus')
+      )
+    )
+    .limit(1)
+
+  const existingMeta = (existing?.metadata as Record<string, any>) || {}
+  const existingGalaxus = (existingMeta.galaxus as Record<string, any>) || {}
+
+  const encryptedPassword = data.password
+    ? encryptSecret(data.password)
+    : existing?.clientSecret || null
+  const encryptedPrivateKey = data.sshPrivateKey
+    ? encryptSecret(data.sshPrivateKey)
+    : existingGalaxus.encryptedPrivateKey || null
+  const encryptedPassphrase = data.sshPassphrase
+    ? encryptSecret(data.sshPassphrase)
+    : existingGalaxus.encryptedPassphrase || null
+
+  if (!encryptedPassword && !encryptedPrivateKey) {
+    return {
+      errors: {
+        password: ['Bitte entweder ein SFTP-Passwort oder einen SSH Private Key angeben.'],
+      },
+    }
+  }
+
+  const galaxusMeta = {
+    ...existingGalaxus,
+    host: data.host,
+    port: data.port,
+    providerName: data.providerName,
+    supplierId: data.supplierId,
+    environment: data.environment,
+    productFeedDir: normalizeSftpDir(data.productFeedDir, '/ProductData'),
+    ediInboundDir: normalizeSftpDir(data.ediInboundDir, defaultDirs.ediInboundDir),
+    ediOutboundDir: normalizeSftpDir(data.ediOutboundDir, defaultDirs.ediOutboundDir),
+    currency: data.currency,
+    vatRate: data.vatRate,
+    syncStockPrice: data.syncStockPrice,
+    syncProductData: data.syncProductData,
+    syncOrders: data.syncOrders,
+    deleteProcessedEdi: data.deleteProcessedEdi,
+    autoOrderResponse: data.autoOrderResponse,
+    defaultLeadTimeDays: data.defaultLeadTimeDays,
+    defaultRestockTimeDays: data.defaultRestockTimeDays,
+    weeeNumber: data.weeeNumber,
+    encryptedPrivateKey,
+    encryptedPassphrase,
+    lastAuthErrorAt: undefined,
+    lastAuthErrorMessage: undefined,
+  }
+
+  const existingProductSync = (existingMeta.productSync as Record<string, any>) || {}
+  const nextMetadata = {
+    ...existingMeta,
+    galaxus: galaxusMeta,
+    productSync: {
+      enabled: data.syncStockPrice || data.syncProductData,
+      syncStock: data.syncStockPrice,
+      syncPrice: data.syncStockPrice,
+      priceModifierType: 'none',
+      priceModifierValue: 0,
+      ...existingProductSync,
+    },
+  }
+
+  if (existing) {
+    await db
+      .update(marketplaceIntegrations)
+      .set({
+        clientId: data.username,
+        clientSecret: encryptedPassword,
+        sellerId: data.supplierId,
+        environment: data.environment,
+        metadata: nextMetadata,
+        isActive: true,
+        updatedAt: new Date(),
+      })
+      .where(eq(marketplaceIntegrations.id, existing.id))
+  } else {
+    await db.insert(marketplaceIntegrations).values({
+      companyId: auth.activeCompanyId,
+      type: 'galaxus',
+      clientId: data.username,
+      clientSecret: encryptedPassword,
+      sellerId: data.supplierId,
+      environment: data.environment,
+      metadata: nextMetadata,
+    })
+  }
+
+  clearGalaxusAuthCooldown({ host: data.host, port: data.port, username: data.username })
+  revalidatePath('/integrations')
+  revalidatePath('/products/settings')
+  return { success: true, message: 'Galaxus (DE) Einstellungen und verschlüsselte Zugangsdaten wurden gespeichert!' }
+}
+
+export async function testGalaxusConnectionAction(input: {
+  host?: string
+  port?: number
+  username?: string
+  password?: string
+  sshPrivateKey?: string
+  sshPassphrase?: string
+  environment?: 'sandbox' | 'production'
+  productFeedDir?: string
+  ediInboundDir?: string
+  ediOutboundDir?: string
+}): Promise<{
+  success: boolean
+  message: string
+  directories?: { path: string; label: string; exists: boolean; fileCount?: number }[]
+}> {
+  const auth = await requireAuth()
+  const { ensureGalaxusTablesExist } = await import('@/db/ensure-galaxus-tables')
+  await ensureGalaxusTablesExist()
+
+  const [existing] = await db
+    .select()
+    .from(marketplaceIntegrations)
+    .where(
+      and(
+        eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+        eq(marketplaceIntegrations.type, 'galaxus')
+      )
+    )
+    .limit(1)
+
+  const {
+    GALAXUS_DEFAULT_HOST,
+    GALAXUS_DEFAULT_PORT,
+    getDefaultGalaxusEdiDirs,
+    normalizeSftpDir,
+    resolveGalaxusConfigFromIntegration,
+  } = await import('@/lib/galaxus-config')
+  const { GalaxusSftpTransport } = await import('@/lib/galaxus-sftp')
+
+  const storedConfig = existing ? resolveGalaxusConfigFromIntegration(existing) : null
+  const environment = input.environment || storedConfig?.environment || 'sandbox'
+  const defaultDirs = getDefaultGalaxusEdiDirs(environment)
+
+  const transport = new GalaxusSftpTransport({
+    host: (input.host || storedConfig?.host || GALAXUS_DEFAULT_HOST).trim(),
+    port: Number(input.port) || storedConfig?.port || GALAXUS_DEFAULT_PORT,
+    username: (input.username || storedConfig?.username || '').trim(),
+    password: input.password || storedConfig?.password,
+    sshPrivateKey: input.sshPrivateKey?.trim() || storedConfig?.sshPrivateKey,
+    sshPassphrase: input.sshPassphrase || storedConfig?.sshPassphrase,
+    providerName: storedConfig?.providerName || 'Preview',
+    supplierId: storedConfig?.supplierId || '0',
+    environment,
+    productFeedDir: normalizeSftpDir(input.productFeedDir || storedConfig?.productFeedDir, '/ProductData'),
+    ediInboundDir: normalizeSftpDir(input.ediInboundDir || storedConfig?.ediInboundDir, defaultDirs.ediInboundDir),
+    ediOutboundDir: normalizeSftpDir(input.ediOutboundDir || storedConfig?.ediOutboundDir, defaultDirs.ediOutboundDir),
+    currency: storedConfig?.currency || 'EUR',
+    vatRate: storedConfig?.vatRate ?? 19,
+    syncStockPrice: true,
+    syncProductData: true,
+    syncOrders: true,
+    deleteProcessedEdi: true,
+    autoOrderResponse: true,
+  })
+
+  return await transport.testConnection()
+}
+
+export async function previewGalaxusFeedsAction(): Promise<{
+  success: boolean
+  message?: string
+  itemsCount?: number
+  warnings?: string[]
+  files?: { fileName: string; rowCount: number; preview: string; content: string }[]
+}> {
+  const auth = await requireAuth()
+  const { ensureGalaxusTablesExist } = await import('@/db/ensure-galaxus-tables')
+  await ensureGalaxusTablesExist()
+
+  const [integration] = await db
+    .select()
+    .from(marketplaceIntegrations)
+    .where(
+      and(
+        eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+        eq(marketplaceIntegrations.type, 'galaxus')
+      )
+    )
+    .limit(1)
+
+  if (!integration) {
+    return { success: false, message: 'Bitte speichere zuerst die Galaxus-Konfiguration.' }
+  }
+
+  const { generateGalaxusFeedsForIntegration } = await import('@/lib/galaxus-feeds')
+  const feeds = await generateGalaxusFeedsForIntegration(auth.activeCompanyId, integration)
+
+  const candidates = [
+    feeds.stockPricingCsv,
+    feeds.productDataCsv,
+    feeds.mediaDataCsv,
+    feeds.specificationDataCsv,
+    ...(feeds.accessoryDataCsv ? [feeds.accessoryDataCsv] : []),
+  ]
+
+  return {
+    success: true,
+    itemsCount: feeds.itemsCount,
+    warnings: feeds.warnings,
+    files: candidates.map((f) => ({
+      fileName: f.fileName,
+      rowCount: f.rowCount,
+      preview: f.content.split(/\r?\n/).slice(0, 6).join('\n'),
+      content: f.content,
+    })),
+  }
+}
+
+export async function syncGalaxusFeedsNowAction(stage: 'stage1' | 'stage2' | 'all' = 'all'): Promise<{
+  success: boolean
+  message: string
+  warnings?: string[]
+}> {
+  const auth = await requireAuth()
+  const { ensureGalaxusTablesExist } = await import('@/db/ensure-galaxus-tables')
+  await ensureGalaxusTablesExist()
+
+  const [integration] = await db
+    .select()
+    .from(marketplaceIntegrations)
+    .where(
+      and(
+        eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+        eq(marketplaceIntegrations.type, 'galaxus'),
+        eq(marketplaceIntegrations.isActive, true)
+      )
+    )
+    .limit(1)
+
+  if (!integration) {
+    return { success: false, message: 'Keine aktive Galaxus-Integration gefunden.' }
+  }
+
+  try {
+    const { GalaxusAdapter } = await import('@/adapters/marketplace/galaxus')
+    const adapter = new GalaxusAdapter(integration)
+    const uploaded: string[] = []
+    const warnings: string[] = []
+
+    if (stage === 'stage1' || stage === 'all') {
+      const res1 = await adapter.updateListings(auth.activeCompanyId, [])
+      if (res1.uploaded && res1.fileName) uploaded.push(res1.fileName)
+      if (res1.warnings) warnings.push(...res1.warnings)
+    }
+
+    if (stage === 'stage2' || stage === 'all') {
+      const res2 = await adapter.syncProductDataFeeds(auth.activeCompanyId)
+      uploaded.push(...res2.uploadedFiles)
+      warnings.push(...res2.warnings)
+    }
+
+    if (uploaded.length === 0) {
+      return {
+        success: false,
+        message: 'Keine Feed-Dateien hochgeladen (prüfe Produkt-Mappings und Sync-Schalter).',
+        warnings,
+      }
+    }
+
+    revalidatePath('/integrations')
+    return {
+      success: true,
+      message: `Galaxus Feeds erfolgreich hochgeladen: ${uploaded.join(', ')}`,
+      warnings,
+    }
+  } catch (err: any) {
+    return {
+      success: false,
+      message: `Galaxus Feed-Upload fehlgeschlagen: ${err?.message || String(err)}`,
+    }
+  }
 }
 
 export async function updateAmazonConfigAction(importFba: boolean) {

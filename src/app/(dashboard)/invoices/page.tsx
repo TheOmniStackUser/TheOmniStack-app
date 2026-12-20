@@ -146,6 +146,7 @@ export default async function InvoicesPage({
   const hasMediamarktIntegration = integrations.some(i => i.type === 'mirakl_mediamarkt' && i.clientId)
   const hasAmazonIntegration = integrations.some(i => i.type === 'amazon' && i.refreshToken)
   const hasShopifyIntegration = integrations.some(i => i.type === 'shopify' && i.accessToken)
+  const hasGalaxusIntegration = integrations.some(i => i.type === 'galaxus' && i.clientId && (i.clientSecret || (i.metadata as any)?.galaxus?.encryptedPrivateKey))
 
   const uniqueInvoicesMap = new Map()
   for (const inv of allInvoices) {
@@ -260,6 +261,7 @@ export default async function InvoicesPage({
           hasMediamarktIntegration={hasMediamarktIntegration}
           hasAmazonIntegration={hasAmazonIntegration}
           hasShopifyIntegration={hasShopifyIntegration}
+          hasGalaxusIntegration={hasGalaxusIntegration}
           customMiraklIntegrations={customMiraklIntegrations}
           company={company ? { email: company.email, smtpSettings: company.smtpSettings } : undefined}
           initialEmailTemplate={emailTemplate}

@@ -59,6 +59,7 @@ export default async function ReturnsPage() {
                    i.type === 'woocommerce' ? 'WooCommerce' :
                    i.type === 'shopware' ? 'Shopware' :
                    i.type === 'ebay' ? 'eBay' :
+                   i.type === 'galaxus' ? 'Galaxus (DE)' :
                    i.type.charAt(0).toUpperCase() + i.type.slice(1);
       return { id: i.type, name };
     });

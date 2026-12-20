@@ -1,0 +1,6 @@
+﻿ProviderKey;Gtin;ManufacturerKey;QuantityOnStock;RestockTime;RestockDate;PriceExclVat_CHF;SuggestedRetailPriceInclVat_CHF;VatRatePercentage;MinimumOrderQuantity;OrderQuantitySteps;TradeUnit;LogisticUnit;WarehouseCountry;DirectDeliverySupported;WarehouseID;ExpectedRestockQuantity
+AAA-001;7611824311178;VI-230.45;0;5;05.10.2022;15.86;20.6;2.6;1;1;5;100;CH;1;;
+AAA-002;7640115640215;VI-230.33;305;5;05.10.2022;31.8655;41.45;8.1;1;1;5;100;CH;1;;
+AAA-004;7611422260755;PMLN4605;47;5;05.10.2022;150.8645;196.99;8.1;1;1;5;100;CH;1;;
+BBB-001;7611824321177;VI-245.75;32;8;08.10.2022;215.25;279.99;8.1;5;5;5;100;DE;0;;
+BBB-003;7611824311154;VI-245.76;89;8;08.10.2022;150.5;195.5;8.1;5;5;5;100;DE;0;;

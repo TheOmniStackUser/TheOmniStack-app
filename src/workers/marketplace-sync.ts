@@ -30,6 +30,7 @@ import { EbayAdapter } from '@/adapters/marketplace/ebay'
 import { WooCommerceAdapter } from '@/adapters/marketplace/woocommerce'
 import { ShopwareAdapter } from '@/adapters/marketplace/shopware'
 import { EtsyAdapter } from '@/adapters/marketplace/etsy'
+import { GalaxusAdapter } from '@/adapters/marketplace/galaxus'
 import type { NormalizedOrder, MarketplaceAdapter } from '@/adapters/marketplace/base'
 import { createInvoiceForOrder, formatDocumentNumber, getDefaultSettings, extractPaymentInfo } from '@/lib/invoice-service'
 import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
@@ -278,6 +279,77 @@ export function createMarketplaceSyncWorker() {
         return { success: true, message: `Auto-synced ${result.totalSynced} questions across ${result.companiesProcessed} companies.` }
       }
 
+      if (job.name === 'galaxus-stock-pricing-sync') {
+        const galaxusIntegrations = await db
+          .select()
+          .from(marketplaceIntegrations)
+          .where(and(eq(marketplaceIntegrations.type, 'galaxus'), eq(marketplaceIntegrations.isActive, true)))
+
+        let synced = 0
+        for (const integ of galaxusIntegrations) {
+          const gMeta = ((integ.metadata as any)?.galaxus || {}) as Record<string, any>
+          if (gMeta.syncStockPrice === false) continue
+          const adapter = getAdapterForIntegration(integ) as GalaxusAdapter | null
+          if (adapter) {
+            await adapter.updateListings(integ.companyId, []).catch((err) => {
+              console.error(`[Galaxus StockPricing Sync] Failed for ${integ.companyId}:`, err)
+            })
+            synced++
+          }
+        }
+        return { success: true, message: `Synced Stage 1 StockPricingData for ${synced} Galaxus integrations.` }
+      }
+
+      if (job.name === 'galaxus-product-data-sync') {
+        const galaxusIntegrations = await db
+          .select()
+          .from(marketplaceIntegrations)
+          .where(and(eq(marketplaceIntegrations.type, 'galaxus'), eq(marketplaceIntegrations.isActive, true)))
+
+        let synced = 0
+        for (const integ of galaxusIntegrations) {
+          const gMeta = ((integ.metadata as any)?.galaxus || {}) as Record<string, any>
+          if (gMeta.syncProductData === false) continue
+          const adapter = getAdapterForIntegration(integ) as GalaxusAdapter | null
+          if (adapter) {
+            await adapter.syncProductDataFeeds(integ.companyId).catch((err) => {
+              console.error(`[Galaxus ProductData Sync] Failed for ${integ.companyId}:`, err)
+            })
+            synced++
+          }
+        }
+        return { success: true, message: `Synced Stage 2 ProductData feeds for ${synced} Galaxus integrations.` }
+      }
+
+      if (job.name === 'galaxus-edi-orders-sync') {
+        const galaxusIntegrations = await db
+          .select()
+          .from(marketplaceIntegrations)
+          .where(and(eq(marketplaceIntegrations.type, 'galaxus'), eq(marketplaceIntegrations.isActive, true)))
+
+        let dispatched = 0
+        for (const integ of galaxusIntegrations) {
+          const gMeta = ((integ.metadata as any)?.galaxus || {}) as Record<string, any>
+          if (gMeta.syncOrders === false) continue
+          await marketplaceSyncQueue.add(
+            'sync-galaxus',
+            {
+              companyId: integ.companyId,
+              marketplace: 'galaxus' as any,
+              triggeredByUserId: null,
+              integrationId: integ.id,
+              marketplaceDisplayName: 'Galaxus (DE)',
+            },
+            {
+              jobId: `sync-galaxus-${integ.id}-${integ.companyId}-${Date.now()}`,
+              removeOnComplete: true,
+            }
+          )
+          dispatched++
+        }
+        return { success: true, message: `Dispatched EDI order sync for ${dispatched} Galaxus integrations.` }
+      }
+
       const isInvoiceSync = job.name.includes('-invoices-') || (job.data as any).isInvoiceSync === true
 
       if (!isInvoiceSync) {
@@ -429,6 +501,10 @@ export function createMarketplaceSyncWorker() {
             newlyImportedCount = result.affected
           }
 
+          if (integration.type === 'galaxus' && adapter instanceof GalaxusAdapter) {
+            await adapter.acknowledgeImportedOrders(companyId)
+          }
+
           if ((adapter as any).hasPendingAcceptances) {
             console.log(`[Worker] Adapter has pending acceptances. Enqueueing a delayed sync job in 10 mins for ${marketplace}`)
             
@@ -468,6 +544,11 @@ export function createMarketplaceSyncWorker() {
         // Auto-download credit notes for Otto
         if (integration.type === 'otto') {
           await syncOttoCreditNotes(companyId, integration, adapter as OttoAdapter, (job.data as any).orderId)
+        }
+
+        // Process Galaxus inbound CANP (cancel requests) & RETP (return registrations)
+        if (!isInvoiceSync && integration.type === 'galaxus' && adapter instanceof GalaxusAdapter) {
+          await adapter.processInboundEdiEvents(companyId)
         }
 
         if (!isInvoiceSync) {
@@ -662,6 +743,11 @@ export function getAdapterForIntegration(
       clientId: integration.clientId,
       clientSecret: integration.clientSecret,
     })
+  }
+  if (integration.type === 'galaxus') {
+    const hasKey = Boolean((integration.metadata as any)?.galaxus?.encryptedPrivateKey)
+    if (!integration.clientId || (!integration.clientSecret && !hasKey)) return null
+    return new GalaxusAdapter(integration)
   }
   return null
 }

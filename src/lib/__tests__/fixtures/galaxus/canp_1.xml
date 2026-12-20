@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CANCELREQUEST xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.opentrans.org/XMLSchema/2.1" version="2.1">
+	<CANCELREQUEST_HEADER>
+		<CANCELREQUEST_INFO>
+			<ORDER_ID>9316271</ORDER_ID>
+			<CANCELREQUEST_DATE>2017-06-15T16:57:33</CANCELREQUEST_DATE>
+			<LANGUAGE xmlns="http://www.bmecat.org/bmecat/2005">ger</LANGUAGE>
+			<PARTIES>
+				<PARTY>
+					<PARTY_ID xmlns="http://www.bmecat.org/bmecat/2005" type="buyer_specific">2045638</PARTY_ID>
+					<PARTY_ROLE>buyer</PARTY_ROLE>
+					<ADDRESS>
+						<CONTACT_DETAILS>
+							<TITLE xmlns="http://www.bmecat.org/bmecat/2005">Herr</TITLE>
+							<FIRST_NAME xmlns="http://www.bmecat.org/bmecat/2005">Richard &amp; Annelies</FIRST_NAME>
+							<CONTACT_NAME xmlns="http://www.bmecat.org/bmecat/2005">Kaufmann+Meiermann Co.</CONTACT_NAME>
+						</CONTACT_DETAILS>
+						<STREET xmlns="http://www.bmecat.org/bmecat/2005">Bahnhofstrasse 50</STREET>
+						<ZIP xmlns="http://www.bmecat.org/bmecat/2005">8957</ZIP>
+						<BOXNO xmlns="http://www.bmecat.org/bmecat/2005">75</BOXNO>
+						<CITY xmlns="http://www.bmecat.org/bmecat/2005">Spreitenach</CITY>
+						<COUNTRY xmlns="http://www.bmecat.org/bmecat/2005">Schweiz</COUNTRY>
+						<COUNTRY_CODED xmlns="http://www.bmecat.org/bmecat/2005">CH</COUNTRY_CODED>
+						<PHONE xmlns="http://www.bmecat.org/bmecat/2005">+41440000000</PHONE>
+						<EMAIL xmlns="http://www.bmecat.org/bmecat/2005">noreply@galaxus.ch</EMAIL>
+					</ADDRESS>
+				</PARTY>
+				<PARTY>
+					<PARTY_ID xmlns="http://www.bmecat.org/bmecat/2005" type="buyer_specific">1928008</PARTY_ID>
+					<PARTY_ROLE>supplier</PARTY_ROLE>
+					<ADDRESS>
+						<NAME xmlns="http://www.bmecat.org/bmecat/2005">Musterfirma AG</NAME>
+						<STREET xmlns="http://www.bmecat.org/bmecat/2005">Teststrasse 17</STREET>
+						<ZIP xmlns="http://www.bmecat.org/bmecat/2005">8000</ZIP>
+						<CITY xmlns="http://www.bmecat.org/bmecat/2005">Zürich</CITY>
+						<COUNTRY xmlns="http://www.bmecat.org/bmecat/2005">Schweiz</COUNTRY>
+						<COUNTRY_CODED xmlns="http://www.bmecat.org/bmecat/2005">CH</COUNTRY_CODED>
+						<EMAIL xmlns="http://www.bmecat.org/bmecat/2005">noreply@galaxus.ch</EMAIL>
+					</ADDRESS>
+				</PARTY>
+				<PARTY>
+					<PARTY_ID type="buyer_specific" xmlns="http://www.bmecat.org/bmecat/2005">2165966</PARTY_ID>
+					<PARTY_ROLE>delivery</PARTY_ROLE>
+					<ADDRESS>
+						<CONTACT_DETAILS>
+							<TITLE xmlns="http://www.bmecat.org/bmecat/2005">Herr</TITLE>
+							<FIRST_NAME xmlns="http://www.bmecat.org/bmecat/2005">Richard &amp; Annelies</FIRST_NAME>
+							<CONTACT_NAME xmlns="http://www.bmecat.org/bmecat/2005">Kaufmann+Meiermann Co.</CONTACT_NAME>
+						</CONTACT_DETAILS>
+						<STREET xmlns="http://www.bmecat.org/bmecat/2005">Bahnhofstrasse 50</STREET>
+						<ZIP xmlns="http://www.bmecat.org/bmecat/2005">8957</ZIP>
+						<BOXNO xmlns="http://www.bmecat.org/bmecat/2005">75</BOXNO>
+						<CITY xmlns="http://www.bmecat.org/bmecat/2005">Spreitenach</CITY>
+						<COUNTRY xmlns="http://www.bmecat.org/bmecat/2005">Schweiz</COUNTRY>
+						<COUNTRY_CODED xmlns="http://www.bmecat.org/bmecat/2005">CH</COUNTRY_CODED>
+						<PHONE xmlns="http://www.bmecat.org/bmecat/2005">+41440000000</PHONE>
+						<EMAIL xmlns="http://www.bmecat.org/bmecat/2005">noreply@galaxus.ch</EMAIL>
+					</ADDRESS>
+				</PARTY>
+			</PARTIES>
+			<ORDER_PARTIES_REFERENCE>
+				<BUYER_IDREF xmlns="http://www.bmecat.org/bmecat/2005" type="buyer_specific">2045638</BUYER_IDREF>
+				<SUPPLIER_IDREF xmlns="http://www.bmecat.org/bmecat/2005" type="buyer_specific">1928008</SUPPLIER_IDREF>
+			</ORDER_PARTIES_REFERENCE>
+		</CANCELREQUEST_INFO>
+	</CANCELREQUEST_HEADER>
+	<CANCELREQUEST_ITEM_LIST>
+		<CANCELREQUEST_ITEM>
+			<LINE_ITEM_ID>1</LINE_ITEM_ID>
+			<PRODUCT_ID>
+				<SUPPLIER_PID xmlns="http://www.bmecat.org/bmecat/2005" type="supplierProductKey">A375-129</SUPPLIER_PID>
+				<INTERNATIONAL_PID xmlns= "http://www.bmecat.org/bmecat/2005" type="gtin">09783404175109</INTERNATIONAL_PID>
+				<BUYER_PID xmlns="http://www.bmecat.org/bmecat/2005" type="DgProductId">6406567</BUYER_PID>
+			</PRODUCT_ID>
+			<QUANTITY>2</QUANTITY>
+			<ORDER_UNIT xmlns="http://www.bmecat.org/bmecat/2005">C62</ORDER_UNIT>
+		</CANCELREQUEST_ITEM>
+	</CANCELREQUEST_ITEM_LIST>
+	<CANCELREQUEST_SUMMARY>
+		<TOTAL_ITEM_NUM>2</TOTAL_ITEM_NUM>
+	</CANCELREQUEST_SUMMARY>
+</CANCELREQUEST>

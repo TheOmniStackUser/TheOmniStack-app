@@ -55,6 +55,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'kaufland') return 'Kaufland'
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
+  if (lower === 'galaxus') return 'Galaxus (DE)'
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -114,6 +115,8 @@ const getMarketplaceBadgeStyle = (mp: string | null) => {
       return { backgroundColor: '#e8f0fe', color: '#1967d2' }
     case 'etsy':
       return { backgroundColor: '#fff0e6', color: '#f1641e' }
+    case 'galaxus':
+      return { backgroundColor: '#e6f4fb', color: '#0369a1' }
     default:
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
   }

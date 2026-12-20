@@ -34,6 +34,7 @@ export async function GET(request: Request) {
         'aboutyou': 'About You',
         'amazon': 'Amazon',
         'kaufland': 'Kaufland',
+        'galaxus': 'Galaxus (DE)',
         'mirakl_custom': 'Limango'
       }
       return {

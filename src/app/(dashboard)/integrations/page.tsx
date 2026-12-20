@@ -17,7 +17,9 @@ import { EbayIntegrationForm } from './ebay-form'
 import { WooCommerceIntegrationForm } from './woocommerce-form'
 import { ShopwareIntegrationForm } from './shopware-form'
 import { EtsyIntegrationForm } from './etsy-form'
+import { GalaxusIntegrationForm } from './galaxus-form'
 import { SyncSettingsForm } from './sync-settings-form'
+import { getDefaultGalaxusEdiDirs } from '@/lib/galaxus-config'
 import type { DhlConfig } from './dhl-form'
 import { CollapsibleSection } from '@/components/collapsible-section'
 
@@ -70,6 +72,7 @@ export default async function IntegrationsPage(props: {
       else if (i.type === 'ebay') label = 'eBay'
       else if (i.type === 'woocommerce') label = 'WooCommerce'
       else if (i.type === 'shopware') label = 'Shopware 6'
+      else if (i.type === 'galaxus') label = 'Galaxus (DE)'
       else if (i.type === 'mirakl_decathlon') label = 'Decathlon DE (Mirakl)'
       else if (i.type === 'mirakl_custom') {
         label = (i.metadata as any)?.customName || 'Anderer Mirakl Marktplatz'
@@ -102,6 +105,7 @@ export default async function IntegrationsPage(props: {
       else if (i.type === 'ebay') label = 'eBay'
       else if (i.type === 'woocommerce') label = 'WooCommerce'
       else if (i.type === 'shopware') label = 'Shopware 6'
+      else if (i.type === 'galaxus') label = 'Galaxus (DE)'
       else if (i.type === 'mirakl_decathlon') label = 'Decathlon DE (Mirakl)'
       else if (i.type === 'mirakl_custom') {
         label = (i.metadata as any)?.customName || 'Anderer Mirakl Marktplatz'
@@ -115,6 +119,10 @@ export default async function IntegrationsPage(props: {
     })
 
   const ottoIntegration = integrations.find((i: any) => i.type === 'otto' && i.isActive)
+  const galaxusIntegration = integrations.find((i: any) => i.type === 'galaxus' && i.isActive)
+  const galaxusMeta = ((galaxusIntegration?.metadata as any)?.galaxus || {}) as Record<string, any>
+  const galaxusEnv: 'sandbox' | 'production' = galaxusIntegration?.environment === 'production' ? 'production' : 'sandbox'
+  const galaxusDefaultDirs = getDefaultGalaxusEdiDirs(galaxusEnv)
   const customMiraklIntegrations = integrations.filter((i: any) => i.type === 'mirakl_custom' && i.isActive)
 
   return (
@@ -561,6 +569,58 @@ export default async function IntegrationsPage(props: {
                 <ShopwareIntegrationForm
                   initialEnvironment={integrations.find((i: any) => i.type === 'shopware' && i.isActive)?.environment || ''}
                   initialClientId={integrations.find((i: any) => i.type === 'shopware' && i.isActive)?.clientId || ''}
+                />
+              </div>
+            </CollapsibleSection>
+
+            {/* Galaxus (DE) Card */}
+            <CollapsibleSection
+              title="Galaxus (DE)"
+              subtitle="SFTP Direktanbindung für Produkt-Feeds (CSV) & EDI-Aufträge (OpenTRANS XML)"
+              icon={
+                <div className="w-10 h-10 bg-slate-900 border border-slate-700 rounded-lg flex items-center justify-center flex-shrink-0 transition-transform duration-200 hover:scale-105">
+                  <span className="text-white font-black text-[9px] tracking-tight">galaxus</span>
+                </div>
+              }
+              badge={galaxusIntegration?.clientId ? (
+                <span className="px-3 py-1 bg-green-100 text-green-700 text-xs font-semibold rounded-full flex items-center gap-1">
+                  <span className="w-2 h-2 bg-green-500 rounded-full"></span>
+                  Verbunden ({galaxusEnv === 'production' ? 'Live' : 'Test'})
+                </span>
+              ) : (
+                <span className="px-3 py-1 bg-gray-100 text-gray-700 text-xs font-semibold rounded-full">
+                  Nicht verbunden
+                </span>
+              )}
+            >
+              <div className="p-6 bg-gray-50">
+                <GalaxusIntegrationForm
+                  isConnected={Boolean(galaxusIntegration?.clientId)}
+                  hasPassword={Boolean(galaxusIntegration?.clientSecret)}
+                  hasSshKey={Boolean(galaxusMeta.encryptedPrivateKey)}
+                  initialConfig={{
+                    host: galaxusMeta.host || 'ftp.digitecgalaxus.ch',
+                    port: Number(galaxusMeta.port) || 22,
+                    username: galaxusIntegration?.clientId || '',
+                    providerName: galaxusMeta.providerName || '',
+                    supplierId: galaxusIntegration?.sellerId || galaxusMeta.supplierId || '',
+                    environment: galaxusEnv,
+                    productFeedDir: galaxusMeta.productFeedDir || '/ProductData',
+                    ediInboundDir: galaxusMeta.ediInboundDir || galaxusDefaultDirs.ediInboundDir,
+                    ediOutboundDir: galaxusMeta.ediOutboundDir || galaxusDefaultDirs.ediOutboundDir,
+                    currency: galaxusMeta.currency === 'CHF' ? 'CHF' : 'EUR',
+                    vatRate: galaxusMeta.vatRate !== undefined ? Number(galaxusMeta.vatRate) : 19,
+                    syncStockPrice: galaxusMeta.syncStockPrice !== false,
+                    syncProductData: galaxusMeta.syncProductData !== false,
+                    syncOrders: galaxusMeta.syncOrders !== false,
+                    deleteProcessedEdi: galaxusMeta.deleteProcessedEdi !== false,
+                    autoOrderResponse: galaxusMeta.autoOrderResponse !== false,
+                    defaultLeadTimeDays: galaxusMeta.defaultLeadTimeDays,
+                    defaultRestockTimeDays: galaxusMeta.defaultRestockTimeDays,
+                    weeeNumber: galaxusMeta.weeeNumber,
+                    lastFeedSync: galaxusMeta.lastFeedSync,
+                    lastEdiSync: galaxusMeta.lastEdiSync,
+                  }}
                 />
               </div>
             </CollapsibleSection>

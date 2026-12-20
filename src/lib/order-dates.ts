@@ -232,6 +232,25 @@ export function getMarketplaceShippingInfo(order: {
     }
   }
 
+  // 7. GALAXUS
+  else if (mp === 'galaxus' && Array.isArray(raw?.items)) {
+    for (const item of raw.items as any[]) {
+      const endDate = parseDateSafe(item?.deliveryEndDate || item?.deliveryStartDate)
+      if (endDate) {
+        if (!targetDate || endDate > targetDate) {
+          targetDate = endDate
+          dateType = 'delivery'
+        }
+        itemDates.push({
+          sku: item?.productId?.supplierPid || undefined,
+          title: item?.productId?.descriptionShort || undefined,
+          expectedDeliveryDate: endDate,
+          isPreOrder: false,
+        })
+      }
+    }
+  }
+
   // Fallback to manual date if set
   if (!targetDate && manualDate) {
     targetDate = manualDate

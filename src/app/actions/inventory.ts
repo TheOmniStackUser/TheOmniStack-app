@@ -26,6 +26,7 @@ function formatMarketplaceLabel(mp: string): string {
     mirakl_custom: 'Mirakl Custom',
     woocommerce: 'WooCommerce',
     shopware: 'Shopware',
+    galaxus: 'Galaxus (DE)',
   }
   return map[mp.toLowerCase()] || mp
 }

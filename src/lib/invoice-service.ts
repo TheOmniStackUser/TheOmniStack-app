@@ -1152,6 +1152,8 @@ export function extractPaymentInfo(order: any) {
       paymentMethod = 'Amazon'
     } else if (marketplace === 'kaufland') {
       paymentMethod = 'Kaufland'
+    } else if (marketplace === 'galaxus') {
+      paymentMethod = 'Galaxus'
     } else if (marketplace === 'ebay') {
       paymentMethod = 'eBay'
     } else if (marketplace === 'etsy') {

@@ -8,6 +8,7 @@ import { products, productMappings, unmappedMarketplaceProducts } from '@/db/sch
 import { revalidatePath, unstable_noStore } from 'next/cache'
 import { after } from 'next/server'
 import { extractSizeAndColor } from '@/lib/product-variant-parser'
+import { isBWareCrossMapping } from '@/lib/galaxus-config'
 
 export type MarketplacePriceRule = {
   id?: string
@@ -656,6 +657,15 @@ export async function mapUnmappedProductToExisting(unmappedProductId: string, pr
 
   if (!central) throw new Error('Central product not found.')
 
+  if (
+    isBWareCrossMapping(
+      { sku: central.sku, title: central.title },
+      { sku: unmapped.marketplaceSku, title: unmapped.title }
+    )
+  ) {
+    throw new Error('B-Ware darf nicht mit regulären A-Ware SKUs gemappt werden.')
+  }
+
   const unmappedEan = getEanFromPayload(unmapped.rawPayload);
 
   // Create mapping
@@ -722,13 +732,27 @@ export async function addManualMapping(productId: string, integrationId: string,
   ).limit(1)
 
   if (!integration) throw new Error('Integration nicht gefunden.')
-  
+
+  const [centralProduct] = await db
+    .select({ id: products.id, sku: products.sku, title: products.title, ean: products.ean })
+    .from(products)
+    .where(and(eq(products.id, productId), eq(products.companyId, auth.activeCompanyId)))
+    .limit(1)
+
+  if (!centralProduct) throw new Error('Produkt nicht gefunden.')
+
+  if (
+    isBWareCrossMapping(
+      { sku: centralProduct.sku, title: centralProduct.title },
+      { sku, title: centralProduct.title }
+    )
+  ) {
+    throw new Error('B-Ware bleibt auf eigenen SKUs und darf nicht auf reguläre SKUs gemappt werden.')
+  }
+
   let finalEan = ean || null
-  if (!finalEan) {
-    const [product] = await db.select().from(products).where(eq(products.id, productId)).limit(1)
-    if (product && product.ean) {
-      finalEan = product.ean.split(',')[0].trim()
-    }
+  if (!finalEan && centralProduct.ean) {
+    finalEan = centralProduct.ean.split(',')[0].trim()
   }
 
   await db.insert(productMappings).values({
@@ -1058,6 +1082,14 @@ export async function getAutoMappableProducts() {
 
     const match = skuMatch || eanMatch
     if (match) {
+      if (
+        isBWareCrossMapping(
+          { sku: match.sku, title: match.title },
+          { sku: u.marketplaceSku, title: u.title }
+        )
+      ) {
+        continue
+      }
       const isSkuMatch = skuMatch && skuMatch.id === match.id
       const isEanMatch = eanMatch && eanMatch.id === match.id
       let matchReason = isSkuMatch ? 'SKU' : 'EAN'
@@ -1131,6 +1163,14 @@ export async function bulkAutoMapProducts(mappings: { unmappedId: string, matche
     const central = centralProductsMap.get(mapping.matchedProductId)
     
     if (unmapped && central) {
+      if (
+        isBWareCrossMapping(
+          { sku: central.sku, title: central.title },
+          { sku: unmapped.marketplaceSku, title: unmapped.title }
+        )
+      ) {
+        continue
+      }
       const unmappedEan = getEanFromPayload(unmapped.rawPayload);
       
       mappingsToInsert.push({

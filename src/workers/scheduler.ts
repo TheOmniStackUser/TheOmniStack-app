@@ -289,4 +289,65 @@ export async function setupScheduledQuestionsSync() {
   console.log('   - Scheduled questions auto-fetch every 30 minutes (Europe/Berlin)')
 }
 
+/**
+ * Sets up Galaxus (DE) SFTP schedules:
+ * - Stage 1 StockPricingData CSV every 30 minutes
+ * - Stage 2 ProductData/MediaData/SpecificationData CSV every 12 hours
+ * - Inbound EDI (ORDP/CANP/RETP) polling every 30 minutes
+ */
+export async function setupScheduledGalaxusSyncs() {
+  console.log('⏰ Setting up Galaxus (DE) SFTP schedules...')
+
+  try {
+    const repeatableJobs = await marketplaceSyncQueue.getRepeatableJobs()
+    for (const job of repeatableJobs) {
+      if (
+        job.name === 'galaxus-stock-pricing-sync' ||
+        job.name === 'galaxus-product-data-sync' ||
+        job.name === 'galaxus-edi-orders-sync'
+      ) {
+        await marketplaceSyncQueue.removeRepeatableByKey(job.key)
+        console.log(`   - Cleared old Galaxus job: ${job.name}`)
+      }
+    }
+  } catch (err) {
+    console.error('[Scheduler] Failed to clear old Galaxus jobs:', err)
+  }
+
+  await marketplaceSyncQueue.add(
+    'galaxus-stock-pricing-sync',
+    { companyId: 'all' },
+    {
+      jobId: 'galaxus-stock-pricing-sync',
+      repeat: { pattern: '*/30 * * * *', tz: 'Europe/Berlin' },
+      removeOnComplete: true,
+      attempts: 1, // Never aggressively retry SFTP auth errors
+    }
+  )
+
+  await marketplaceSyncQueue.add(
+    'galaxus-product-data-sync',
+    { companyId: 'all' },
+    {
+      jobId: 'galaxus-product-data-sync',
+      repeat: { pattern: '0 */12 * * *', tz: 'Europe/Berlin' },
+      removeOnComplete: true,
+      attempts: 1,
+    }
+  )
+
+  await marketplaceSyncQueue.add(
+    'galaxus-edi-orders-sync',
+    { companyId: 'all' },
+    {
+      jobId: 'galaxus-edi-orders-sync',
+      repeat: { pattern: '*/30 * * * *', tz: 'Europe/Berlin' },
+      removeOnComplete: true,
+      attempts: 1,
+    }
+  )
+
+  console.log('   - Scheduled Galaxus Stage 1 (30m), Stage 2 (12h), and EDI Order Sync (30m)')
+}
+
 

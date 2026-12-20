@@ -88,6 +88,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'kaufland') return 'Kaufland'
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
+  if (lower === 'galaxus') return 'Galaxus (DE)'
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -146,6 +147,8 @@ const getMarketplaceBadgeStyle = (mp: string | null) => {
       return { backgroundColor: '#e8f0fe', color: '#1967d2' }
     case 'etsy':
       return { backgroundColor: '#fff0e6', color: '#f1641e' }
+    case 'galaxus':
+      return { backgroundColor: '#e6f4fb', color: '#0369a1' }
     default:
       // Custom Mirakl integration style (nice clean green)
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
@@ -171,6 +174,7 @@ export function InvoiceList({
   hasMediamarktIntegration = false,
   hasAmazonIntegration = false,
   hasShopifyIntegration = false,
+  hasGalaxusIntegration = false,
   customMiraklIntegrations = [],
   company,
   initialEmailTemplate = null,
@@ -186,6 +190,7 @@ export function InvoiceList({
   hasMediamarktIntegration?: boolean
   hasAmazonIntegration?: boolean
   hasShopifyIntegration?: boolean
+  hasGalaxusIntegration?: boolean
   customMiraklIntegrations?: any[]
   company?: {
     email: string | null
@@ -220,6 +225,7 @@ export function InvoiceList({
     if (hasKauflandIntegration) direct.push({ value: 'kaufland', label: 'Kaufland' })
     if (hasEbayIntegration) direct.push({ value: 'ebay', label: 'eBay' })
     if (hasAmazonIntegration) direct.push({ value: 'amazon', label: 'Amazon' })
+    if (hasGalaxusIntegration) direct.push({ value: 'galaxus', label: 'Galaxus (DE)' })
     if (hasMediamarktIntegration) direct.push({ value: 'mirakl_mediamarkt', label: 'MediaMarkt' })
 
     // Decathlon
@@ -1219,7 +1225,7 @@ export function InvoiceList({
       if (targetMp === 'manual') {
         if (invoiceMp !== 'manual' && invoiceMp !== '') return false
       } else if (targetMp === 'group_direct') {
-        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon'].includes(invoiceMp)
+        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'galaxus'].includes(invoiceMp)
         if (!isDirect) return false
       } else if (targetMp === 'group_decathlon') {
         const isDecathlon = invoiceMp === 'mirakl_decathlon' || invoiceMp === 'mirakl_decathlon_eu' || invoiceMp.startsWith('decathlon') || invoiceMp === 'mirakl_custom'
@@ -1230,7 +1236,7 @@ export function InvoiceList({
       } else if (targetMp === 'group_other') {
         const isDecathlon = invoiceMp === 'mirakl_decathlon' || invoiceMp === 'mirakl_decathlon_eu' || invoiceMp.startsWith('decathlon') || invoiceMp === 'mirakl_custom'
         const isSecretSales = invoiceMp.startsWith('secret sales')
-        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon'].includes(invoiceMp)
+        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'galaxus'].includes(invoiceMp)
         if (invoiceMp === 'manual' || invoiceMp === '' || isDecathlon || isSecretSales || isDirect) return false
       } else if (invoiceMp !== targetMp) {
         return false

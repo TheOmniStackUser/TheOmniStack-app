@@ -56,6 +56,7 @@ function getMarketplaceName(id: string): string {
   if (id === 'etsy') return 'Etsy'
   if (id === 'woocommerce') return 'WooCommerce'
   if (id === 'shopware') return 'Shopware'
+  if (id === 'galaxus') return 'Galaxus (DE)'
   if (id === 'manual') return 'Manuell'
   return id.charAt(0).toUpperCase() + id.slice(1)
 }

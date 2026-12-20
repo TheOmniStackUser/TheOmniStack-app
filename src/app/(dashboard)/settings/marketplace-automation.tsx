@@ -174,6 +174,7 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
       'aboutyou': 'About You',
       'kaufland': 'Kaufland',
       'ebay': 'eBay',
+      'galaxus': 'Galaxus (DE)',
     }
     return labels[int.type] || int.type
   }
@@ -248,6 +249,8 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
                           <span className="font-bold text-rose-600 text-xs">KLD</span>
                         ) : int.type === 'ebay' ? (
                           <span className="font-bold text-blue-600 text-xs">EBAY</span>
+                        ) : int.type === 'galaxus' ? (
+                          <span className="font-bold text-slate-900 text-xs">GLX</span>
                         ) : (
                           <RefreshCw className="text-blue-500 w-5 h-5" />
                         )}

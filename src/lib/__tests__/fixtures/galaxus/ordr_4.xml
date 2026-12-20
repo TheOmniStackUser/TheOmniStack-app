@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ORDERRESPONSE xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.opentrans.org/XMLSchema/2.1" version="2.1">
+	<ORDERRESPONSE_HEADER>
+		<ORDERRESPONSE_INFO>
+			<ORDER_ID>9316271</ORDER_ID>
+			<ORDERRESPONSE_DATE>2017-06-14T15:53:18</ORDERRESPONSE_DATE>
+			<SUPPLIER_ORDER_ID>191919</SUPPLIER_ORDER_ID>
+		</ORDERRESPONSE_INFO>
+	</ORDERRESPONSE_HEADER>
+</ORDERRESPONSE>

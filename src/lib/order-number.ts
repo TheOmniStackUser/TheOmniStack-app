@@ -65,6 +65,11 @@ export function getOrderDisplayNumber(order?: OrderLikeForDisplay | null): strin
     if (raw?.display_id) return String(raw.display_id)
   }
 
+  // 6b. Galaxus
+  if (mp === 'galaxus') {
+    if (raw?.orderId) return String(raw.orderId)
+  }
+
   // 7. Manual
   if (mp === 'manual') {
     if (raw?.manualMetadata?.orderNumber) return String(raw.manualMetadata.orderNumber)

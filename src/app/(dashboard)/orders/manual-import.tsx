@@ -16,6 +16,7 @@ export function ManualImport({
   hasAboutYouIntegration = false,
   hasEtsyIntegration = false,
   hasAmazonIntegration = false,
+  hasGalaxusIntegration = false,
 }: { 
   customMiraklIntegrations?: any[]
   shopifyIntegrations?: any[]
@@ -27,6 +28,7 @@ export function ManualImport({
   hasAboutYouIntegration?: boolean
   hasEtsyIntegration?: boolean
   hasAmazonIntegration?: boolean
+  hasGalaxusIntegration?: boolean
 }) {
   const router = useRouter()
   const [isOpen, setIsOpen] = useState(true)
@@ -81,6 +83,7 @@ export function ManualImport({
     if (hasEbayIntegration) direct.push({ value: 'ebay', label: 'eBay' })
     if (hasEtsyIntegration) direct.push({ value: 'etsy', label: 'Etsy' })
     if (hasAmazonIntegration) direct.push({ value: 'amazon', label: 'Amazon' })
+    if (hasGalaxusIntegration) direct.push({ value: 'galaxus', label: 'Galaxus (DE)' })
 
     // Decathlon
     if (hasDecathlonIntegration) decathlon.push({ value: 'mirakl_decathlon', label: 'Decathlon DE' })

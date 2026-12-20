@@ -226,7 +226,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   }
   if (marketplace !== 'all') {
     if (marketplace === 'group_direct') {
-      whereConditions.push(inArray(orders.marketplace, ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy']))
+      whereConditions.push(inArray(orders.marketplace, ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus']))
     } else if (marketplace === 'group_decathlon') {
       whereConditions.push(
         or(
@@ -239,7 +239,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     } else if (marketplace === 'group_other') {
       whereConditions.push(
         and(
-          notInArray(orders.marketplace, ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_custom']),
+          notInArray(orders.marketplace, ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_custom']),
           sql`${orders.marketplace} NOT ILIKE 'decathlon %'`
         )!
       )
@@ -485,6 +485,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const hasEbayIntegration = integrations.some(i => i.type === 'ebay' && i.refreshToken)
   const hasAboutYouIntegration = integrations.some(i => i.type === 'aboutyou' && i.apiKey)
   const hasEtsyIntegration = integrations.some(i => i.type === 'etsy' && i.accessToken)
+  const hasGalaxusIntegration = integrations.some(i => i.type === 'galaxus' && i.clientId)
  
   // Optimize payload size for Client Component
   const optimizedOrders = allOrders.map(order => {
@@ -710,6 +711,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         hasAboutYouIntegration={hasAboutYouIntegration}
         hasEtsyIntegration={hasEtsyIntegration}
         hasAmazonIntegration={hasAmazonIntegration}
+        hasGalaxusIntegration={hasGalaxusIntegration}
       />
 
       <OrdersTable 
@@ -733,6 +735,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         hasAmazonIntegration={hasAmazonIntegration}
         hasShopifyIntegration={hasShopifyIntegration}
         hasEtsyIntegration={hasEtsyIntegration}
+        hasGalaxusIntegration={hasGalaxusIntegration}
         allUniqueCountries={allUniqueCountries}
         allUniqueMarketplaceCountries={allUniqueMarketplaceCountries}
         productCustomsBySku={productCustomsBySku}

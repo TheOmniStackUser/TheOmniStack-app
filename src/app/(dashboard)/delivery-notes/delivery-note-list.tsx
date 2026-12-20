@@ -64,6 +64,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'kaufland') return 'Kaufland'
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
+  if (lower === 'galaxus') return 'Galaxus (DE)'
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -122,6 +123,8 @@ const getMarketplaceBadgeStyle = (mp: string | null) => {
       return { backgroundColor: '#e8f0fe', color: '#1967d2' }
     case 'etsy':
       return { backgroundColor: '#fff0e6', color: '#f1641e' }
+    case 'galaxus':
+      return { backgroundColor: '#e6f4fb', color: '#0369a1' }
     default:
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
   }
@@ -138,6 +141,7 @@ export function DeliveryNoteList({
   hasMediamarktIntegration,
   hasAmazonIntegration,
   hasShopifyIntegration,
+  hasGalaxusIntegration = false,
   customMiraklIntegrations,
   company,
   initialEmailTemplate,
@@ -153,6 +157,7 @@ export function DeliveryNoteList({
   hasMediamarktIntegration: boolean
   hasAmazonIntegration: boolean
   hasShopifyIntegration: boolean
+  hasGalaxusIntegration?: boolean
   customMiraklIntegrations: any[]
   company?: { email: string | null; smtpSettings?: any }
   initialEmailTemplate?: string | null
@@ -212,6 +217,7 @@ export function DeliveryNoteList({
     if (hasKauflandIntegration) direct.push({ value: 'kaufland', label: 'Kaufland' })
     if (hasEbayIntegration) direct.push({ value: 'ebay', label: 'eBay' })
     if (hasAmazonIntegration) direct.push({ value: 'amazon', label: 'Amazon' })
+    if (hasGalaxusIntegration) direct.push({ value: 'galaxus', label: 'Galaxus (DE)' })
     if (hasMediamarktIntegration) direct.push({ value: 'mirakl_mediamarkt', label: 'MediaMarkt' })
 
     // Decathlon
@@ -515,7 +521,7 @@ export function DeliveryNoteList({
       if (targetMp === 'manual') {
         if (dnMp !== 'manual' && dnMp !== '') return false
       } else if (targetMp === 'group_direct') {
-        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon'].includes(dnMp)
+        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'galaxus'].includes(dnMp)
         if (!isDirect) return false
       } else if (targetMp === 'group_decathlon') {
         const isDecathlon = dnMp === 'mirakl_decathlon' || dnMp === 'mirakl_decathlon_eu' || dnMp.startsWith('decathlon') || dnMp === 'mirakl_custom'
@@ -526,7 +532,7 @@ export function DeliveryNoteList({
       } else if (targetMp === 'group_other') {
         const isDecathlon = dnMp === 'mirakl_decathlon' || dnMp === 'mirakl_decathlon_eu' || dnMp.startsWith('decathlon') || dnMp === 'mirakl_custom'
         const isSecretSales = dnMp.startsWith('secret sales')
-        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon'].includes(dnMp)
+        const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'galaxus'].includes(dnMp)
         if (dnMp === 'manual' || dnMp === '' || isDecathlon || isSecretSales || isDirect) return false
       } else if (targetMp.startsWith('display_decathlon')) {
         const parts = targetMp.split(' ')

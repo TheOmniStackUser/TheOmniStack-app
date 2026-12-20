@@ -135,6 +135,7 @@ export default async function DeliveryNotesPage() {
   const hasMediamarktIntegration = integrations.some(i => i.type === 'mirakl_mediamarkt' && i.clientId)
   const hasAmazonIntegration = integrations.some(i => i.type === 'amazon' && i.refreshToken)
   const hasShopifyIntegration = integrations.some(i => i.type === 'shopify' && i.accessToken)
+  const hasGalaxusIntegration = integrations.some(i => i.type === 'galaxus' && i.clientId && (i.clientSecret || (i.metadata as any)?.galaxus?.encryptedPrivateKey))
 
   return (
     <div className="p-8">
@@ -168,6 +169,7 @@ export default async function DeliveryNotesPage() {
         hasMediamarktIntegration={hasMediamarktIntegration}
         hasAmazonIntegration={hasAmazonIntegration}
         hasShopifyIntegration={hasShopifyIntegration}
+        hasGalaxusIntegration={hasGalaxusIntegration}
         customMiraklIntegrations={customMiraklIntegrations}
         company={company ? { email: company.email, smtpSettings: company.smtpSettings } : undefined}
         initialEmailTemplate={emailTemplate}

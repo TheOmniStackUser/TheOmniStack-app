@@ -27,6 +27,7 @@ function getMarketplaceDisplayName(integration: PreorderIntegrationItem) {
     mirakl_decathlon_eu: 'Decathlon EU',
     mirakl_mediamarkt: 'MediaMarkt',
     mirakl_custom: 'Custom Mirakl',
+    galaxus: 'Galaxus (DE)',
   }
   return names[integration.type] || integration.type
 }

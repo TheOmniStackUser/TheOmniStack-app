@@ -144,6 +144,29 @@ export function resolveBillingAddress(order: OrderAddressLike): ResolvedBillingA
       }
     }
 
+    // 5b. Galaxus OpenTRANS buyerParty structure
+    if (raw.buyerParty && (raw.buyerParty.street || raw.buyerParty.zip || raw.buyerParty.city)) {
+      const bp = raw.buyerParty
+      const personName = [bp.firstName, bp.contactName].filter(Boolean).join(' ').trim()
+      const company = bp.name || ''
+      const name = personName || company || order.buyerName || order.shippingName || ''
+      const addition = [bp.name2, bp.name3, bp.department, bp.boxNo && bp.street ? `Postfach ${bp.boxNo}` : '']
+        .filter(Boolean)
+        .join(', ')
+      const rawEmail = bp.email && !/^noreply@galaxus\.(ch|de)$/i.test(bp.email) ? bp.email : ''
+      return {
+        name,
+        company,
+        addressAddition: addition,
+        street: bp.street || (bp.boxNo ? `Postfach ${bp.boxNo}` : ''),
+        zip: bp.zip || '',
+        city: bp.city || '',
+        country: bp.countryCoded || bp.country || 'DE',
+        phone: bp.phone || order.buyerPhone || order.shippingPhone || '',
+        email: rawEmail || order.buyerEmail || '',
+      }
+    }
+
     // 6. Shopify structure
     if (raw.billing_address) {
       const name = `${raw.billing_address.first_name || ''} ${raw.billing_address.last_name || ''}`.trim() || raw.billing_address.company || order.buyerName || order.shippingName || ''

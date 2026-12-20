@@ -21,6 +21,7 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: 'standalone',
+  serverExternalPackages: ['ssh2', 'ssh2-sftp-client'],
   experimental: {
     serverActions: {
       allowedOrigins: ['admin.shopify.com', '*.myshopify.com', '*.shopify.com', 'app.theomnistack.de', 'peroyork.de', '*.peroyork.de', 'tinyloaders.de', '*.tinyloaders.de']

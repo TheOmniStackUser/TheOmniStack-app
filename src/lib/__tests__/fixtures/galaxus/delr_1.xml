@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<DISPATCHNOTIFICATION xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.opentrans.org/XMLSchema/2.1" version="2.1">
+	<DISPATCHNOTIFICATION_HEADER>
+		<CONTROL_INFO>
+			<GENERATION_DATE>2017-06-14T17:05:34</GENERATION_DATE>
+		</CONTROL_INFO>
+		<DISPATCHNOTIFICATION_INFO>
+			<DISPATCHNOTIFICATION_ID>11720161201040841</DISPATCHNOTIFICATION_ID>
+			<DISPATCHNOTIFICATION_DATE>2017-06-14T17:15:01</DISPATCHNOTIFICATION_DATE>
+			<PARTIES>
+				<PARTY>
+					<PARTY_ROLE>delivery</PARTY_ROLE>
+					<ADDRESS>
+						<NAME xmlns="http://www.bmecat.org/bmecat/2005">Mustermann GmbH</NAME>
+						<NAME2 xmlns="http://www.bmecat.org/bmecat/2005">Ulla Mustermann</NAME2>
+						<CONTACT_DETAILS>
+							<FIRST_NAME xmlns="http://www.bmecat.org/bmecat/2005">Ulla</FIRST_NAME>
+							<CONTACT_NAME xmlns="http://www.bmecat.org/bmecat/2005">Mustermann</CONTACT_NAME>
+						</CONTACT_DETAILS>
+						<STREET xmlns="http://www.bmecat.org/bmecat/2005">Musterstrasse 200b</STREET>
+						<ZIP xmlns="http://www.bmecat.org/bmecat/2005">8000</ZIP>
+						<CITY xmlns="http://www.bmecat.org/bmecat/2005">Zürich</CITY>
+						<COUNTRY xmlns="http://www.bmecat.org/bmecat/2005">Schweiz</COUNTRY>
+						<COUNTRY_CODED xmlns="http://www.bmecat.org/bmecat/2005">CH</COUNTRY_CODED>
+					</ADDRESS>
+				</PARTY>
+			</PARTIES>
+			<SHIPMENT_ID>99.00.123456.12345678</SHIPMENT_ID>
+			<SHIPMENT_CARRIER>swisspost</SHIPMENT_CARRIER>
+		</DISPATCHNOTIFICATION_INFO>
+	</DISPATCHNOTIFICATION_HEADER>
+	<DISPATCHNOTIFICATION_ITEM_LIST>
+		<DISPATCHNOTIFICATION_ITEM>
+			<PRODUCT_ID>
+				<SUPPLIER_PID xmlns="http://www.bmecat.org/bmecat/2005">A375-129</SUPPLIER_PID>
+				<INTERNATIONAL_PID xmlns="http://www.bmecat.org/bmecat/2005">09783404175109</INTERNATIONAL_PID>
+				<BUYER_PID xmlns="http://www.bmecat.org/bmecat/2005">6406567</BUYER_PID>
+			</PRODUCT_ID>
+			<QUANTITY>2</QUANTITY>
+			<ORDER_REFERENCE>
+				<ORDER_ID>9316271</ORDER_ID>
+			</ORDER_REFERENCE>
+		</DISPATCHNOTIFICATION_ITEM>
+	</DISPATCHNOTIFICATION_ITEM_LIST>
+</DISPATCHNOTIFICATION>

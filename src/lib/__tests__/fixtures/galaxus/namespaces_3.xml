@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ORDERRESPONSE xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.opentrans.org/XMLSchema/2.1" xmlns:bmecat="http://www.bmecat.org/bmecat/2005" version="2.1">
+...
+			<PRODUCT_ID>
+				<bmecat:SUPPLIER_PID>A375-129</bmecat:SUPPLIER_PID>
+				<bmecat:INTERNATIONAL_PID>09783404175109</bmecat:INTERNATIONAL_PID>
+				<bmecat:BUYER_PID>6406567</bmecat:BUYER_PID>
+			</PRODUCT_ID>
+...	
+</ORDERRESPONSE>

@@ -82,6 +82,7 @@ export function formatMarketplaceName(
       mirakl_mediamarkt: 'MediaMarkt',
       mirakl_custom: 'Custom Mirakl',
       etsy: 'Etsy',
+      galaxus: 'Galaxus (DE)',
     }
     return names[type] || (type ? type.charAt(0).toUpperCase() + type.slice(1).replace('_', ' ') : 'Unbekannt')
   }
@@ -138,6 +139,7 @@ export function formatMarketplaceName(
     mirakl_mediamarkt: 'MediaMarkt',
     mirakl_custom: 'Custom Mirakl',
     etsy: 'Etsy',
+    galaxus: 'Galaxus (DE)',
   }
 
   return (

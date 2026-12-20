@@ -54,6 +54,7 @@ export function ReturnsList({
     if (found) return found.name;
 
     if (lowerKey === 'aboutyou') return 'About You';
+    if (lowerKey === 'galaxus') return 'Galaxus (DE)';
     if (lowerKey === 'shopify') return 'Shopify';
     if (lowerKey === 'woocommerce') return 'WooCommerce';
     if (lowerKey === 'shopware') return 'Shopware';
@@ -915,6 +916,8 @@ export function ReturnsList({
                           ? 'bg-rose-50 text-rose-800 border-rose-200'
                           : log.marketplace.toLowerCase() === 'ebay'
                           ? 'bg-blue-50 text-blue-800 border-blue-200'
+                          : log.marketplace.toLowerCase() === 'galaxus'
+                          ? 'bg-sky-50 text-sky-800 border-sky-200'
                           : 'bg-indigo-50 text-indigo-800 border-indigo-200'
                       }`}>
                         {getMarketplaceDisplayName(log.marketplace)}
