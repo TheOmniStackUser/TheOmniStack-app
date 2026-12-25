@@ -14,6 +14,7 @@ import { AboutYouAdapter } from '@/adapters/marketplace/aboutyou'
 import { persistOrders } from '@/workers/marketplace-sync'
 import type { NormalizedOrder } from '@/adapters/marketplace/base'
 import { formatMarketplaceName } from '@/lib/marketplaces'
+import { formatLoomDisplayName } from '@/lib/loom-config'
 
 export async function getActiveIntegrationsList() {
   const auth = await requireAuth()
@@ -60,6 +61,9 @@ export async function getActiveIntegrationsList() {
       label = 'Etsy'
     } else if (integration.type === 'galaxus') {
       label = 'Galaxus (DE)'
+    } else if (integration.type === 'loom') {
+      label = formatLoomDisplayName(integration)
+      value = `loom_${integration.id}`
     }
 
     return { label, value }
@@ -70,7 +74,7 @@ export async function triggerSyncAction() {
   const auth = await requireAuth()
 
   // Find all active integrations for this company, excluding shipping-only ones
-  const activeIntegrations = await db
+  const allActiveIntegrationsForSync = await db
     .select()
     .from(marketplaceIntegrations)
     .where(
@@ -81,8 +85,16 @@ export async function triggerSyncAction() {
       )
     )
 
+  const activeIntegrations = allActiveIntegrationsForSync.filter((integration) => {
+    if (integration.type === 'loom') {
+      const loomMeta = ((integration.metadata as any)?.loom || {}) as Record<string, any>
+      return Boolean(loomMeta.syncOrders && integration.apiKey && (loomMeta.baseUrl || integration.environment))
+    }
+    return true
+  })
+
   if (activeIntegrations.length === 0) {
-    return { error: 'Es sind keine aktiven Marktplätze verknüpft.' }
+    return { error: 'Es sind keine aktiven Marktplätze mit aktiviertem Bestellabruf verknüpft.' }
   }
 
   const syncGroupId = `manual-${Date.now()}`
@@ -134,15 +146,18 @@ export async function triggerManualSyncAction(data: { marketplace: string, fromD
           return integration.type === 'mirakl_decathlon' || integration.type === 'mirakl_decathlon_eu' || customName.startsWith('decathlon')
         } else if (data.marketplace === 'group_secret_sales') {
           const customName = ((integration.metadata as any)?.customName || '').toLowerCase()
-          return customName.startsWith('secret sales')
+          const isLoomEnabled = integration.type === 'loom' && Boolean((integration.metadata as any)?.loom?.syncOrders)
+          return customName.startsWith('secret sales') || isLoomEnabled
         } else if (data.marketplace === 'group_other') {
           const customName = ((integration.metadata as any)?.customName || '').toLowerCase()
           const isDecathlon = integration.type === 'mirakl_decathlon' || integration.type === 'mirakl_decathlon_eu' || customName.startsWith('decathlon')
-          const isSecretSales = customName.startsWith('secret sales')
+          const isSecretSales = customName.startsWith('secret sales') || integration.type === 'loom'
           const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus'].includes(integration.type)
           return !isDecathlon && !isSecretSales && !isDirect
         } else if (data.marketplace.startsWith('mirakl_custom_')) {
           return integration.id === data.marketplace.replace('mirakl_custom_', '')
+        } else if (data.marketplace.startsWith('loom_')) {
+          return integration.id === data.marketplace.replace('loom_', '')
         } else if (data.marketplace.startsWith('shopify_')) {
           return integration.id === data.marketplace.replace('shopify_', '')
         } else {

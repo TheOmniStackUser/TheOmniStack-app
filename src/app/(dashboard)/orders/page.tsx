@@ -235,12 +235,20 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         )!
       )
     } else if (marketplace === 'group_secret_sales') {
-      whereConditions.push(ilike(orders.marketplace, '%secret sales%'))
+      whereConditions.push(
+        or(
+          ilike(orders.marketplace, '%secret sales%'),
+          eq(orders.marketplace, 'loom'),
+          ilike(orders.marketplace, 'loom_%')
+        )!
+      )
     } else if (marketplace === 'group_other') {
       whereConditions.push(
         and(
-          notInArray(orders.marketplace, ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_custom']),
-          sql`${orders.marketplace} NOT ILIKE 'decathlon %'`
+          notInArray(orders.marketplace, ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'etsy', 'galaxus', 'loom', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_custom']),
+          sql`${orders.marketplace} NOT ILIKE 'decathlon %'`,
+          sql`${orders.marketplace} NOT ILIKE 'loom_%'`,
+          sql`${orders.marketplace} NOT ILIKE '%secret sales%'`
         )!
       )
     } else if (marketplace === 'manual') {
@@ -464,6 +472,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const hermesConfig = hermesIntegration?.metadata as HermesConfig | null
   const defaultParcelClass = hermesConfig?.defaultParcelClass ?? 'XS'
   const customMiraklIntegrations = integrations.filter(i => i.type === 'mirakl_custom')
+  const loomIntegrations = integrations.filter(i => i.type === 'loom')
   
   const dhlIntegration = integrations.find(i => i.type === 'dhl')
   const dhlConfig = dhlIntegration?.metadata as DhlConfig | null
@@ -702,6 +711,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
       <ManualImport 
         customMiraklIntegrations={customMiraklIntegrations} 
+        loomIntegrations={loomIntegrations}
         shopifyIntegrations={shopifyIntegrations}
         hasKauflandIntegration={hasKauflandIntegration}
         hasEbayIntegration={hasEbayIntegration}
@@ -724,6 +734,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }}
         hermesDefaultParcelClass={defaultParcelClass} 
         customMiraklIntegrations={customMiraklIntegrations}
+        loomIntegrations={loomIntegrations}
         dhlConfig={dhlConfig}
         dpdConfig={dpdConfig}
         hasDpdIntegration={hasDpdIntegration}

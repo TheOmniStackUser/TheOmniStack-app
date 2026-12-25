@@ -13,7 +13,7 @@ import { customers } from '@/db/schema/customers'
 import { companies } from '@/db/schema/companies'
 import { vatSettings } from '@/db/schema/vat-settings'
 import { auditLog } from '@/lib/audit'
-import { eq, and, desc, isNull, inArray, gte, sql, notInArray, or, ne } from 'drizzle-orm'
+import { eq, and, desc, isNull, inArray, gte, sql, notInArray, or, ne, ilike } from 'drizzle-orm'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { invoices, invoiceItems, invoiceLogs } from '@/db/schema/invoices'
 import { returnsLog, returnedItems } from '@/db/schema/returns'
@@ -31,6 +31,8 @@ import { WooCommerceAdapter } from '@/adapters/marketplace/woocommerce'
 import { ShopwareAdapter } from '@/adapters/marketplace/shopware'
 import { EtsyAdapter } from '@/adapters/marketplace/etsy'
 import { GalaxusAdapter } from '@/adapters/marketplace/galaxus'
+import { LoomAdapter } from '@/adapters/marketplace/loom'
+import { formatLoomDisplayName, getLoomOrderMarketplaceKey, isLoomMarketplace, isValidLoomBaseUrl } from '@/lib/loom-config'
 import type { NormalizedOrder, MarketplaceAdapter } from '@/adapters/marketplace/base'
 import { createInvoiceForOrder, formatDocumentNumber, getDefaultSettings, extractPaymentInfo } from '@/lib/invoice-service'
 import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
@@ -189,10 +191,15 @@ export function createMarketplaceSyncWorker() {
             )
           )
 
-        // Filter to only those selected in the daily sync settings
-        const toSync = allActiveIntegrations.filter(integration =>
-          company.fetchOrdersMarketplaces.includes(integration.id)
-        )
+        // Filter to only those selected in the daily sync settings (and never auto-pull Loom if its order sync toggle is OFF)
+        const toSync = allActiveIntegrations.filter(integration => {
+          if (!company.fetchOrdersMarketplaces.includes(integration.id)) return false
+          if (integration.type === 'loom') {
+            const loomMeta = ((integration.metadata as any)?.loom || {}) as Record<string, any>
+            return Boolean(loomMeta.syncOrders && integration.apiKey && isValidLoomBaseUrl(loomMeta.baseUrl || integration.environment))
+          }
+          return true
+        })
 
         if (company.syncNotificationEmail) {
           const syncGroupId = `daily-${Date.now()}`
@@ -348,6 +355,39 @@ export function createMarketplaceSyncWorker() {
           dispatched++
         }
         return { success: true, message: `Dispatched EDI order sync for ${dispatched} Galaxus integrations.` }
+      }
+
+      if (job.name === 'loom-orders-poll') {
+        const loomIntegrations = await db
+          .select()
+          .from(marketplaceIntegrations)
+          .where(and(eq(marketplaceIntegrations.type, 'loom'), eq(marketplaceIntegrations.isActive, true)))
+
+        let dispatched = 0
+        for (const integ of loomIntegrations) {
+          const loomMeta = ((integ.metadata as any)?.loom || {}) as Record<string, any>
+          if (!loomMeta.syncOrders) continue
+          const baseUrl = String(loomMeta.baseUrl || integ.environment || '').trim()
+          if (!integ.apiKey || !isValidLoomBaseUrl(baseUrl)) continue
+
+          await marketplaceSyncQueue.add(
+            'sync-loom',
+            {
+              companyId: integ.companyId,
+              marketplace: 'loom' as any,
+              triggeredByUserId: null,
+              integrationId: integ.id,
+              marketplaceDisplayName: formatLoomDisplayName(integ),
+            },
+            {
+              jobId: `loom-poll-${integ.id}`,
+              removeOnComplete: true,
+              removeOnFail: true,
+            }
+          )
+          dispatched++
+        }
+        return { success: true, message: `Dispatched Loom order poll for ${dispatched} shop(s).` }
       }
 
       const isInvoiceSync = job.name.includes('-invoices-') || (job.data as any).isInvoiceSync === true
@@ -575,6 +615,7 @@ export function createMarketplaceSyncWorker() {
             const possibleKeys = Array.from(new Set([
               integration.type,
               integration.type.toLowerCase(),
+              integration.type === 'loom' ? getLoomOrderMarketplaceKey(integration) : null,
               customName,
               customName?.toLowerCase(),
               marketplace,
@@ -749,6 +790,12 @@ export function getAdapterForIntegration(
     if (!integration.clientId || (!integration.clientSecret && !hasKey)) return null
     return new GalaxusAdapter(integration)
   }
+  if (integration.type === 'loom') {
+    const loomMeta = ((integration.metadata as any)?.loom || {}) as Record<string, any>
+    const baseUrl = String(loomMeta.baseUrl || integration.environment || '').trim()
+    if (!integration.apiKey || !baseUrl) return null
+    return new LoomAdapter(integration)
+  }
   return null
 }
 
@@ -786,7 +833,9 @@ export async function syncShippedOrdersInvoices(
         : new Date('2026-05-01T00:00:00Z') // Default threshold to May 1st to prevent invoicing very old orders
       const windowStartDate = new Date(Math.max(thresholdDate.getTime(), Date.now() - 14 * 24 * 60 * 60 * 1000))
       const orderMarketplaceName =
-        integration.type === 'mirakl_custom'
+        integration.type === 'loom'
+          ? getLoomOrderMarketplaceKey(integration)
+          : integration.type === 'mirakl_custom'
           ? ((integration.metadata as any)?.customName || 'mirakl_custom').toLowerCase()
           : integration.type
 
@@ -872,7 +921,9 @@ export async function syncShippedOrdersInvoices(
           .where(
             and(
               eq(orders.companyId, companyId),
-              integration.type === 'mirakl_custom'
+              integration.type === 'loom'
+                ? eq(orders.marketplace, getLoomOrderMarketplaceKey(integration))
+                : integration.type === 'mirakl_custom'
                 ? eq(orders.marketplace, ((integration.metadata as any)?.customName || 'mirakl_custom').toLowerCase())
                 : eq(orders.marketplace, integration.type),
               eq(orders.status, 'shipped')
@@ -1989,11 +2040,43 @@ export async function persistOrders(
         eq(orders.companyId, companyId),
         or(
           eq(orders.marketplaceOrderId, order.marketplaceOrderId),
+          ilike(orders.marketplaceOrderId, order.marketplaceOrderId),
           eq(orders.marketplaceOrderId, `${order.marketplaceOrderId}-1`),
           sql`${orders.rawPayload}->>'originalMarketplaceOrderId' = ${order.marketplaceOrderId}`
         )
       )
     })
+
+    // Cross-channel guard: prevent importing the same Secret Sales order twice across Mirakl and Loom
+    if (!existingOrder && (isLoomMarketplace(order.marketplace) || order.marketplace.toLowerCase().includes('secret sales'))) {
+      const commercialId = order.marketplaceOrderId.replace(/-[a-z0-9]+$/i, '')
+      const crossMatchConditions: any[] = [
+        ilike(orders.marketplaceOrderId, order.marketplaceOrderId),
+      ]
+      if (commercialId && commercialId !== order.marketplaceOrderId) {
+        crossMatchConditions.push(
+          ilike(orders.marketplaceOrderId, commercialId),
+          sql`${orders.rawPayload}->>'commercial_id' = ${commercialId}`
+        )
+      }
+      const crossDuplicate = await db.query.orders.findFirst({
+        where: and(
+          eq(orders.companyId, companyId),
+          or(
+            ilike(orders.marketplace, '%secret sales%'),
+            eq(orders.marketplace, 'loom'),
+            ilike(orders.marketplace, 'loom_%')
+          ),
+          or(...crossMatchConditions)
+        )
+      })
+      if (crossDuplicate) {
+        console.log(
+          `[Worker] Cross-channel duplicate guard: skipping ${order.marketplace} order ${order.marketplaceOrderId} (already imported under ${crossDuplicate.marketplace} as ${crossDuplicate.marketplaceOrderId}).`
+        )
+        existingOrder = crossDuplicate
+      }
+    }
 
     // Pre-flight check for Otto positionItems to avoid duplicates from v3 -> v4 migration
     // or splitting anomalies where the same position item might be returned again.
@@ -2019,6 +2102,14 @@ export async function persistOrders(
     }
 
     if (existingOrder) {
+      // If a cross-channel duplicate (e.g. Mirakl already imported this Secret Sales order), do not mutate it from Loom
+      if (
+        existingOrder.marketplace !== order.marketplace &&
+        (isLoomMarketplace(order.marketplace) || isLoomMarketplace(existingOrder.marketplace))
+      ) {
+        continue
+      }
+
       // Backfill missing shipping address / email if previously synced without PII (e.g. Etsy prior to commercial approval)
       const incomingStreet = (order.shippingAddress.street || '').trim()
       if (!existingOrder.shippingStreet?.trim() && incomingStreet) {

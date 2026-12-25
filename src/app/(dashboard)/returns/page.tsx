@@ -52,6 +52,12 @@ export default async function ReturnsPage() {
       if (i.type === 'mirakl_custom') {
         return { id: 'mirakl_custom', name: (i.metadata as any)?.customName || 'Mirakl' };
       }
+      if (i.type === 'loom') {
+        const shopCode = String((i.metadata as any)?.loom?.shopCode || '').trim().toLowerCase();
+        const id = shopCode ? `loom_${shopCode}` : 'loom';
+        const name = (i.metadata as any)?.loom?.shopName || (i.metadata as any)?.customName || 'Loom (Secret Sales)';
+        return { id, name };
+      }
       const name = i.type === 'aboutyou' ? 'About You' :
                    i.type === 'mirakl_decathlon' || i.type === 'mirakl_decathlon_eu' ? 'Decathlon' :
                    i.type === 'mirakl_mediamarkt' ? 'MediaMarkt' :

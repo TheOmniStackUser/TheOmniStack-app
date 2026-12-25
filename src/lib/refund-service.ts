@@ -14,6 +14,7 @@ import {
   reconcileShopifyOrderItemsIfNeeded,
 } from '@/lib/invoice-service'
 import { getAdapterForIntegration } from '@/workers/marketplace-sync'
+import { findIntegrationForOrder } from '@/lib/marketplaces'
 import { getOrderDisplayNumber } from '@/lib/order-number'
 import { get2LetterCountryCode } from '@/lib/countries'
 import { calculateGrossAnchoredTotals } from '@/lib/invoice-totals'
@@ -101,15 +102,7 @@ export async function executeRefund({
       )
     )
 
-  const integration = activeIntegrations.find(i => {
-    if (i.type === order.marketplace) return true
-    if (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') return true
-    if (i.type === 'mirakl_custom') {
-      const customName = (i.metadata as any)?.customName || ''
-      return customName.toLowerCase() === order.marketplace.toLowerCase()
-    }
-    return false
-  })
+  const integration = findIntegrationForOrder(activeIntegrations, order)
 
   const isLimango = integration?.type === 'mirakl_custom' && ((integration.metadata as any)?.customName || '').toLowerCase().includes('limango')
   const isAboutYou = integration?.type === 'aboutyou'

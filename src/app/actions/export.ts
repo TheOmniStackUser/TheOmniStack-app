@@ -74,7 +74,7 @@ export async function exportInvoiceJournalAction(filters: {
     if (targetMp === 'group_decathlon') {
       return orderMp === 'mirakl_decathlon' || orderMp === 'mirakl_decathlon_eu' || orderMp.startsWith('decathlon')
     } else if (targetMp === 'group_secret_sales') {
-      return orderMp.startsWith('secret sales')
+      return orderMp.startsWith('secret sales') || orderMp === 'loom' || orderMp.startsWith('loom_')
     }
     return orderMp === targetMp
   })

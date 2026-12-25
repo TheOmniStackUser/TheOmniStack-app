@@ -350,4 +350,38 @@ export async function setupScheduledGalaxusSyncs() {
   console.log('   - Scheduled Galaxus Stage 1 (30m), Stage 2 (12h), and EDI Order Sync (30m)')
 }
 
+/**
+ * Sets up Secret Sales (Loom) 1-minute order polling.
+ * Only shops with `metadata.loom.syncOrders === true`, encrypted API key,
+ * and configured base URL are polled.
+ */
+export async function setupScheduledLoomSyncs() {
+  console.log('⏰ Setting up Secret Sales (Loom) order poll schedule (every 1 minute)...')
+
+  try {
+    const repeatableJobs = await marketplaceSyncQueue.getRepeatableJobs()
+    for (const job of repeatableJobs) {
+      if (job.name === 'loom-orders-poll') {
+        await marketplaceSyncQueue.removeRepeatableByKey(job.key)
+        console.log(`   - Cleared old Loom job: ${job.name}`)
+      }
+    }
+  } catch (err) {
+    console.error('[Scheduler] Failed to clear old Loom jobs:', err)
+  }
+
+  await marketplaceSyncQueue.add(
+    'loom-orders-poll',
+    { companyId: 'all' },
+    {
+      jobId: 'loom-orders-poll',
+      repeat: { pattern: '* * * * *', tz: 'Europe/Berlin' },
+      removeOnComplete: true,
+      attempts: 1,
+    }
+  )
+
+  console.log('   - Scheduled Loom order poll (every 1 minute)')
+}
+
 

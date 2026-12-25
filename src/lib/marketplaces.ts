@@ -1,7 +1,14 @@
+import {
+  formatLoomDisplayName,
+  getLoomOrderMarketplaceKey,
+  isLoomMarketplace,
+} from './loom-config'
+
 export interface MarketplaceIntegrationLike {
   id?: string | null
   type?: string | null
   marketplace?: string | null
+  sellerId?: string | null
   environment?: string | null
   metadata?: unknown
 }
@@ -83,6 +90,10 @@ export function formatMarketplaceName(
       mirakl_custom: 'Custom Mirakl',
       etsy: 'Etsy',
       galaxus: 'Galaxus (DE)',
+      loom: 'Secret Sales (Loom)',
+    }
+    if (isLoomMarketplace(type)) {
+      return formatLoomDisplayName(type)
     }
     return names[type] || (type ? type.charAt(0).toUpperCase() + type.slice(1).replace('_', ' ') : 'Unbekannt')
   }
@@ -98,6 +109,11 @@ export function formatMarketplaceName(
   // Mirakl Custom Integration
   if (type === 'mirakl_custom' && customName) {
     return customName
+  }
+
+  // Secret Sales Loom (multi-shop)
+  if (type === 'loom' || isLoomMarketplace(type)) {
+    return formatLoomDisplayName(integration)
   }
 
   // Shopify
@@ -140,11 +156,75 @@ export function formatMarketplaceName(
     mirakl_custom: 'Custom Mirakl',
     etsy: 'Etsy',
     galaxus: 'Galaxus (DE)',
+    loom: 'Secret Sales (Loom)',
   }
 
   return (
     names[type] ||
     (type ? type.charAt(0).toUpperCase() + type.slice(1).replace('_', ' ') : 'Unbekannt')
+  )
+}
+
+/**
+ * Matches the active marketplace integration row for a persisted order
+ * (handling multi-shop Loom integrations, Shopify _integrationId,
+ * mirakl_custom customName, and mirakl_decathlon variants).
+ */
+export function findIntegrationForOrder<
+  T extends {
+    id?: string | null
+    type: string
+    sellerId?: string | null
+    metadata?: any
+  }
+>(
+  activeIntegrations: T[],
+  orderOrMarketplace:
+    | string
+    | {
+        marketplace?: string | null
+        rawPayload?: unknown
+      },
+  rawPayloadArg?: unknown
+): T | undefined {
+  const marketplace =
+    typeof orderOrMarketplace === 'string'
+      ? orderOrMarketplace
+      : orderOrMarketplace?.marketplace || ''
+  const rawPayload =
+    typeof orderOrMarketplace === 'string'
+      ? rawPayloadArg
+      : orderOrMarketplace?.rawPayload
+
+  const raw = rawPayload && typeof rawPayload === 'object' ? (rawPayload as Record<string, any>) : null
+  const integrationIdHint = raw?._integrationId ? String(raw._integrationId) : null
+  if (integrationIdHint) {
+    const byId = activeIntegrations.find((i) => i.id === integrationIdHint)
+    if (byId) return byId
+  }
+
+  const lowerMp = (marketplace || '').toLowerCase().trim()
+
+  if (isLoomMarketplace(lowerMp)) {
+    const loomMatch = activeIntegrations.find((i) => {
+      if (i.type !== 'loom') return false
+      if (getLoomOrderMarketplaceKey(i).toLowerCase() === lowerMp) return true
+      const customName = ((i.metadata as any)?.customName || '').toLowerCase().trim()
+      if (customName && customName === lowerMp) return true
+      if (raw?._loomShopCode && (i.metadata as any)?.loom?.shopCode) {
+        return String((i.metadata as any).loom.shopCode).toUpperCase() === String(raw._loomShopCode).toUpperCase()
+      }
+      return false
+    })
+    if (loomMatch) return loomMatch
+  }
+
+  return activeIntegrations.find(
+    (i) =>
+      i.type === marketplace ||
+      (i.type === 'mirakl_decathlon' && marketplace === 'Decathlon DE') ||
+      (i.type === 'mirakl_custom' &&
+        ((i.metadata as any)?.customName || '').toLowerCase() === lowerMp)
   )
 }
 

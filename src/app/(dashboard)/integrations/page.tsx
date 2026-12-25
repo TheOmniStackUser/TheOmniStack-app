@@ -18,8 +18,10 @@ import { WooCommerceIntegrationForm } from './woocommerce-form'
 import { ShopwareIntegrationForm } from './shopware-form'
 import { EtsyIntegrationForm } from './etsy-form'
 import { GalaxusIntegrationForm } from './galaxus-form'
+import { LoomIntegrationForm, type LoomIntegrationItem } from './loom-form'
 import { SyncSettingsForm } from './sync-settings-form'
 import { getDefaultGalaxusEdiDirs } from '@/lib/galaxus-config'
+import { formatLoomDisplayName, resolveLoomConfigFromIntegration } from '@/lib/loom-config'
 import type { DhlConfig } from './dhl-form'
 import { CollapsibleSection } from '@/components/collapsible-section'
 
@@ -73,6 +75,7 @@ export default async function IntegrationsPage(props: {
       else if (i.type === 'woocommerce') label = 'WooCommerce'
       else if (i.type === 'shopware') label = 'Shopware 6'
       else if (i.type === 'galaxus') label = 'Galaxus (DE)'
+      else if (i.type === 'loom') label = formatLoomDisplayName(i)
       else if (i.type === 'mirakl_decathlon') label = 'Decathlon DE (Mirakl)'
       else if (i.type === 'mirakl_custom') {
         label = (i.metadata as any)?.customName || 'Anderer Mirakl Marktplatz'
@@ -90,6 +93,8 @@ export default async function IntegrationsPage(props: {
         ? ((i.metadata as any)?.customName || '').toLowerCase()
         : i.type === 'shopify'
         ? `shopify_${i.id}`
+        : i.type === 'loom'
+        ? `loom_${i.id}`
         : i.type
 
       let label: string = i.type
@@ -106,6 +111,7 @@ export default async function IntegrationsPage(props: {
       else if (i.type === 'woocommerce') label = 'WooCommerce'
       else if (i.type === 'shopware') label = 'Shopware 6'
       else if (i.type === 'galaxus') label = 'Galaxus (DE)'
+      else if (i.type === 'loom') label = formatLoomDisplayName(i)
       else if (i.type === 'mirakl_decathlon') label = 'Decathlon DE (Mirakl)'
       else if (i.type === 'mirakl_custom') {
         label = (i.metadata as any)?.customName || 'Anderer Mirakl Marktplatz'
@@ -124,6 +130,30 @@ export default async function IntegrationsPage(props: {
   const galaxusEnv: 'sandbox' | 'production' = galaxusIntegration?.environment === 'production' ? 'production' : 'sandbox'
   const galaxusDefaultDirs = getDefaultGalaxusEdiDirs(galaxusEnv)
   const customMiraklIntegrations = integrations.filter((i: any) => i.type === 'mirakl_custom' && i.isActive)
+  const loomIntegrations: LoomIntegrationItem[] = integrations
+    .filter((i: any) => i.type === 'loom' && i.isActive)
+    .map((i: any) => {
+      const cfg = resolveLoomConfigFromIntegration(i)
+      return {
+        id: i.id,
+        sellerId: i.sellerId,
+        environment: i.environment,
+        hasApiKey: Boolean(i.apiKey),
+        isActive: i.isActive,
+        shopCode: cfg.shopCode,
+        shopLabel: cfg.shopLabel,
+        baseUrl: cfg.baseUrl,
+        currency: cfg.currency,
+        syncStock: cfg.syncStock,
+        syncPrice: cfg.syncPrice,
+        syncOrders: cfg.syncOrders,
+        autoAcceptOrders: cfg.autoAcceptOrders,
+        lastOrderPollAt: cfg.lastOrderPollAt,
+        lastConnectionTestAt: cfg.lastConnectionTestAt,
+        lastConnectionTestOk: cfg.lastConnectionTestOk,
+        lastConnectionTestMessage: cfg.lastConnectionTestMessage,
+      }
+    })
 
   return (
     <div className="max-w-4xl">
@@ -622,6 +652,31 @@ export default async function IntegrationsPage(props: {
                     lastEdiSync: galaxusMeta.lastEdiSync,
                   }}
                 />
+              </div>
+            </CollapsibleSection>
+
+            {/* Secret Sales (Loom) Card */}
+            <CollapsibleSection
+              title="Secret Sales (Loom)"
+              subtitle="Seller API (DE, NL, SE, TBD, VD) — Produkt-Mapping, Bestand, Preise, Bestellungen & Versand"
+              icon={
+                <div className="w-10 h-10 bg-teal-900 border border-teal-700 rounded-lg flex items-center justify-center flex-shrink-0 transition-transform duration-200 hover:scale-105">
+                  <span className="text-white font-black text-[10px] tracking-tight">LOOM</span>
+                </div>
+              }
+              badge={loomIntegrations.length > 0 ? (
+                <span className="px-3 py-1 bg-green-100 text-green-700 text-xs font-semibold rounded-full flex items-center gap-1">
+                  <span className="w-2 h-2 bg-green-500 rounded-full"></span>
+                  Verbunden ({loomIntegrations.length}/5 Shops)
+                </span>
+              ) : (
+                <span className="px-3 py-1 bg-gray-100 text-gray-700 text-xs font-semibold rounded-full">
+                  Nicht verbunden
+                </span>
+              )}
+            >
+              <div className="p-6 bg-gray-50">
+                <LoomIntegrationForm initialIntegrations={loomIntegrations} />
               </div>
             </CollapsibleSection>
           </div>

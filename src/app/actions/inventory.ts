@@ -27,6 +27,10 @@ function formatMarketplaceLabel(mp: string): string {
     woocommerce: 'WooCommerce',
     shopware: 'Shopware',
     galaxus: 'Galaxus (DE)',
+    loom: 'Secret Sales (Loom)',
+  }
+  if (mp.toLowerCase().startsWith('loom_')) {
+    return `Loom ${mp.slice(5).toUpperCase()}`
   }
   return map[mp.toLowerCase()] || mp
 }
@@ -166,7 +170,7 @@ async function fetchConsolidatedProductsWithMappings(companyId: string) {
     const marketplaces = Array.from(
       new Set(
         pMappings.map(m => {
-          if (m.integrationType === 'mirakl_custom' && (m.integrationMetadata as any)?.customName) {
+          if ((m.integrationType === 'mirakl_custom' || m.integrationType === 'loom') && (m.integrationMetadata as any)?.customName) {
             return String((m.integrationMetadata as any).customName)
           }
           return formatMarketplaceLabel(m.marketplace)

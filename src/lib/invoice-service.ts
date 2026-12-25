@@ -1154,6 +1154,8 @@ export function extractPaymentInfo(order: any) {
       paymentMethod = 'Kaufland'
     } else if (marketplace === 'galaxus') {
       paymentMethod = 'Galaxus'
+    } else if (marketplace === 'loom' || marketplace.startsWith('loom_')) {
+      paymentMethod = raw.payment_method || 'Secret Sales (Loom)'
     } else if (marketplace === 'ebay') {
       paymentMethod = 'eBay'
     } else if (marketplace === 'etsy') {

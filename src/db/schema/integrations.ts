@@ -20,6 +20,7 @@ export const integrationTypeEnum = pgEnum('integration_type', [
   'shopware',
   'dpd',
   'galaxus',
+  'loom',
 ])
 
 // Secure credential storage per company for marketplaces

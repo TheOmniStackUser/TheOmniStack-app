@@ -395,12 +395,8 @@ export async function generateOrDownloadInvoicesBulkAction(orderIds: string[]) {
         continue
       }
 
-      const integration = integrations.find(i => 
-        i.type === order.marketplace ||
-        (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-        (i.type === 'mirakl_custom' && 
-         ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-      )
+    const { findIntegrationForOrder } = await import('@/lib/marketplaces')
+    const integration = findIntegrationForOrder(integrations, order)
 
       if (!integration) {
         errorsList.push({ orderNumber: order.marketplaceOrderId, error: `Keine aktive Marktplatz-Integration für '${order.marketplace}' gefunden.` })
@@ -665,12 +661,8 @@ export async function markOrderAsShippedManuallyAction(
           )
 
         const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
-        const integration = activeIntegrations.find(i => 
-          i.type === order.marketplace ||
-          (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-          (i.type === 'mirakl_custom' && 
-           ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-        )
+        const { findIntegrationForOrder } = await import('@/lib/marketplaces')
+        const integration = findIntegrationForOrder(activeIntegrations, order)
 
         if (integration) {
           const adapter = getAdapterForIntegration(integration)
@@ -1160,15 +1152,8 @@ export async function cancelOrderAction(
           )
         )
 
-      const integration = activeIntegrations.find(i => {
-        if (i.type === order.marketplace) return true
-        if (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') return true
-        if (i.type === 'mirakl_custom') {
-          const customName = (i.metadata as any)?.customName || ''
-          return customName.toLowerCase() === order.marketplace.toLowerCase()
-        }
-        return false
-      })
+      const { findIntegrationForOrder } = await import('@/lib/marketplaces')
+      const integration = findIntegrationForOrder(activeIntegrations, order)
 
       if (integration) {
         const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
@@ -1579,12 +1564,8 @@ export async function retryMarketplaceConfirmationAction(orderId: string) {
       )
 
     const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')
-    const integration = activeIntegrations.find(i => 
-      i.type === order.marketplace ||
-      (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-      (i.type === 'mirakl_custom' && 
-       ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-    )
+    const { findIntegrationForOrder } = await import('@/lib/marketplaces')
+    const integration = findIntegrationForOrder(activeIntegrations, order)
 
     if (!integration) {
       return { error: `Keine aktive Integration für Marktplatz ${order.marketplace} gefunden.` }

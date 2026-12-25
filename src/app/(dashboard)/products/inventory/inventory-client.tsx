@@ -82,6 +82,12 @@ function formatMarketplaceName(name: string): string {
     woocommerce: 'WooCommerce',
     shopware: 'Shopware',
     galaxus: 'Galaxus (DE)',
+    loom: 'Loom (Secret Sales)',
+    loom_de: 'Loom DE (Secret Sales)',
+    loom_nl: 'Loom NL (Secret Sales)',
+    loom_se: 'Loom SE (Afound)',
+    loom_tbd: 'Loom TBD (ToBeDressed)',
+    loom_vd: 'Loom VD (V&D)',
   }
   return map[name.toLowerCase()] || name
 }

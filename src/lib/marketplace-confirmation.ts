@@ -2,6 +2,7 @@ import { db } from '@/db/client'
 import { orders } from '@/db/schema/orders'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { eq, and } from 'drizzle-orm'
+import { findIntegrationForOrder } from '@/lib/marketplaces'
 
 /**
  * Resolves the uppercase marketplace carrier code (HERMES, DHL, DPD, etc.)
@@ -83,12 +84,7 @@ export async function confirmMarketplaceShipment(
       )
     )
 
-  const integration = activeIntegrations.find((i) =>
-    i.type === order.marketplace ||
-    (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-    (i.type === 'mirakl_custom' &&
-      ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-  )
+  const integration = findIntegrationForOrder(activeIntegrations, order)
 
   if (!integration) {
     const errorMsg = `No active marketplace integration found for '${order.marketplace}'.`
@@ -244,6 +240,8 @@ export async function confirmMarketplaceShipment(
       msg.toLowerCase().includes('already shipped') ||
       msg.toLowerCase().includes('already fulfilled') ||
       msg.toLowerCase().includes('is already fulfilled') ||
+      msg.toLowerCase().includes('already assigned to a shipment') ||
+      msg.toLowerCase().includes('already has a shipment') ||
       msg.toLowerCase().includes("current status is 'shipped'") ||
       msg.toLowerCase().includes('current status is "shipped"')
 

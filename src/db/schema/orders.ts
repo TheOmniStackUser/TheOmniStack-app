@@ -51,6 +51,7 @@ export const marketplaceEnum = pgEnum('marketplace', [
   'shopware',
   'mirakl_custom',
   'galaxus',
+  'loom',
 ])
 
 // ─── Orders ───────────────────────────────────────────────────────────────────

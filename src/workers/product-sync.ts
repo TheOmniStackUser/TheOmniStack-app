@@ -7,6 +7,7 @@ import { Worker, Queue, type Job } from 'bullmq'
 import IORedis from 'ioredis'
 import { getAdapterForIntegration } from '@/workers/marketplace-sync'
 import { getShopifyStoreName } from '@/lib/marketplaces'
+import { formatLoomDisplayName } from '@/lib/loom-config'
 import { evaluatePriceRulesForProduct } from '@/lib/pricing-rules'
 
 export const QUEUE_PRODUCT_SYNC = process.env.NODE_ENV === 'production' ? 'product-sync' : 'product-sync-dev'
@@ -275,10 +276,12 @@ export async function syncProductsForCompany(companyId: string, integrationId?: 
         'woocommerce': 'WooCommerce',
         'shopware': 'Shopware',
         'galaxus': 'Galaxus (DE)',
+        'loom': 'Secret Sales (Loom)',
         'mirakl_custom': 'Marktplatz'
       }
       const shopifyName = integration.type === 'shopify' ? getShopifyStoreName(integration) : null
-      const displayName = (shopifyName ? `Shopify (${shopifyName})` : null) || meta?.customName || fallbackNames[integration.type] || integration.type
+      const loomName = integration.type === 'loom' ? formatLoomDisplayName(integration) : null
+      const displayName = loomName || (shopifyName ? `Shopify (${shopifyName})` : null) || meta?.customName || fallbackNames[integration.type] || integration.type
 
       let doneMessage = `Import abgeschlossen: ${totalCount} Produkte gefunden.`
       if (toUpsertUnmapped.length === 0) {
@@ -537,12 +540,20 @@ export async function pushUpdatesToMarketplaces(
       const modifiedMsrp: number | undefined = rawMsrp
 
       // Currency conversion & exchange rate
+      const isLoomSek =
+        integration.type === 'loom' &&
+        String((integration.metadata as any)?.loom?.shopCode || integration.sellerId || '').toUpperCase() === 'SE'
+      const isMiraklSek =
+        integration.type !== 'loom' &&
+        ((integration.metadata as any)?.customName?.toLowerCase().includes('se') ||
+          (integration.metadata as any)?.shopId === '4362')
+
       const isConversionEnabled = productSyncSettings?.enableCurrencyConversion !== undefined
         ? productSyncSettings.enableCurrencyConversion
-        : (productSyncSettings?.targetCurrency ? productSyncSettings.targetCurrency !== 'EUR' : ((integration.metadata as any)?.customName?.toLowerCase().includes('se') || (integration.metadata as any)?.shopId === '4362'))
+        : (productSyncSettings?.targetCurrency ? productSyncSettings.targetCurrency !== 'EUR' : (isLoomSek || isMiraklSek))
 
       const targetCurrency = isConversionEnabled
-        ? (productSyncSettings?.targetCurrency || (((integration.metadata as any)?.customName?.toLowerCase().includes('se') || (integration.metadata as any)?.shopId === '4362') ? 'SEK' : 'EUR'))
+        ? (productSyncSettings?.targetCurrency || ((isLoomSek || isMiraklSek) ? 'SEK' : 'EUR'))
         : 'EUR'
       
       const isSek = targetCurrency === 'SEK'
@@ -631,10 +642,12 @@ export async function pushUpdatesToMarketplaces(
       'woocommerce': 'WooCommerce',
       'shopware': 'Shopware',
       'galaxus': 'Galaxus (DE)',
+      'loom': 'Secret Sales (Loom)',
       'mirakl_custom': 'Limango'
     }
     const shopifyName = marketplace === 'shopify' ? getShopifyStoreName(integration) : null
-    const displayName = (shopifyName ? `Shopify (${shopifyName})` : null) || meta?.customName || fallbackNames[marketplace] || marketplace
+    const loomName = marketplace === 'loom' ? formatLoomDisplayName(integration) : null
+    const displayName = loomName || (shopifyName ? `Shopify (${shopifyName})` : null) || meta?.customName || fallbackNames[marketplace] || marketplace
 
     if (job) {
       await job.updateProgress({

@@ -15,6 +15,7 @@ import {
   saveEmailTemplateAction
 } from '@/app/actions/invoices'
 import { getInvoiceLogsAction } from '@/app/actions/manual-invoice'
+import { formatLoomDisplayName, getLoomOrderMarketplaceKey, isLoomMarketplace } from '@/lib/loom-config'
 
 interface DeliveryNote {
   id: string
@@ -65,6 +66,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
   if (lower === 'galaxus') return 'Galaxus (DE)'
+  if (isLoomMarketplace(lower)) return formatLoomDisplayName(lower)
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -126,6 +128,9 @@ const getMarketplaceBadgeStyle = (mp: string | null) => {
     case 'galaxus':
       return { backgroundColor: '#e6f4fb', color: '#0369a1' }
     default:
+      if (isLoomMarketplace(norm)) {
+        return { backgroundColor: '#fdf2f8', color: '#9d174d' }
+      }
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
   }
 }
@@ -143,6 +148,7 @@ export function DeliveryNoteList({
   hasShopifyIntegration,
   hasGalaxusIntegration = false,
   customMiraklIntegrations,
+  loomIntegrations = [],
   company,
   initialEmailTemplate,
   currentUserName,
@@ -159,6 +165,7 @@ export function DeliveryNoteList({
   hasShopifyIntegration: boolean
   hasGalaxusIntegration?: boolean
   customMiraklIntegrations: any[]
+  loomIntegrations?: any[]
   company?: { email: string | null; smtpSettings?: any }
   initialEmailTemplate?: string | null
   currentUserName: string
@@ -238,6 +245,14 @@ export function DeliveryNoteList({
       } else {
         other.push({ value, label })
       }
+    })
+
+    // Loom (Secret Sales Group) integrations
+    loomIntegrations.forEach((integration) => {
+      secretSales.push({
+        value: getLoomOrderMarketplaceKey(integration),
+        label: formatLoomDisplayName(integration),
+      })
     })
 
     const sortFn = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label, 'de')
@@ -527,11 +542,11 @@ export function DeliveryNoteList({
         const isDecathlon = dnMp === 'mirakl_decathlon' || dnMp === 'mirakl_decathlon_eu' || dnMp.startsWith('decathlon') || dnMp === 'mirakl_custom'
         if (!isDecathlon) return false
       } else if (targetMp === 'group_secret_sales') {
-        const isSecretSales = dnMp.startsWith('secret sales')
+        const isSecretSales = dnMp.startsWith('secret sales') || isLoomMarketplace(dnMp)
         if (!isSecretSales) return false
       } else if (targetMp === 'group_other') {
         const isDecathlon = dnMp === 'mirakl_decathlon' || dnMp === 'mirakl_decathlon_eu' || dnMp.startsWith('decathlon') || dnMp === 'mirakl_custom'
-        const isSecretSales = dnMp.startsWith('secret sales')
+        const isSecretSales = dnMp.startsWith('secret sales') || isLoomMarketplace(dnMp)
         const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'galaxus'].includes(dnMp)
         if (dnMp === 'manual' || dnMp === '' || isDecathlon || isSecretSales || isDirect) return false
       } else if (targetMp.startsWith('display_decathlon')) {

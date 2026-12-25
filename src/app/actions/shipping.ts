@@ -23,22 +23,17 @@ import {
   type DhlCustomsItemOverride,
 } from '@/lib/dhl-service'
 import { isUsShippingCountry, normalizeUsStateCode } from '@/lib/order-address'
+import { findIntegrationForOrder } from '@/lib/marketplaces'
+import { getLoomOrderMarketplaceKey } from '@/lib/loom-config'
 
 /**
- * Matches the active marketplace integration row for a persisted order
- * (handling mirakl_custom such as Limango and mirakl_decathlon variants).
+ * Matches the active marketplace integration row for a persisted order.
  */
-function findIntegrationForOrder<T extends { type: string; metadata?: any }>(
+function findIntegrationForOrderLocal<T extends { id?: string | null; type: string; sellerId?: string | null; metadata?: any }>(
   activeIntegrations: T[],
-  marketplace: string
+  orderOrMarketplace: string | { marketplace?: string | null; rawPayload?: unknown }
 ): T | undefined {
-  return activeIntegrations.find(
-    (i) =>
-      i.type === marketplace ||
-      (i.type === 'mirakl_decathlon' && marketplace === 'Decathlon DE') ||
-      (i.type === 'mirakl_custom' &&
-        ((i.metadata as any)?.customName || '').toLowerCase() === marketplace.toLowerCase())
-  )
+  return findIntegrationForOrder(activeIntegrations, orderOrMarketplace)
 }
 
 /**
@@ -57,7 +52,7 @@ async function handlePostShipmentAutoInvoice(params: {
   if (isReplacementLabel && order.invoiceId) return
   if (getOrderNoInvoiceReason(order)) return
 
-  const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
+  const integration = findIntegrationForOrderLocal(activeIntegrations, order)
   if (!integration) return
 
   const autoInvoiceEnabledAt = (integration.metadata as any)?.autoInvoiceEnabledAt
@@ -188,8 +183,15 @@ export async function generateHermesLabelsAction(orderIds?: string[], parcelClas
     for (const integration of activeIntegrations) {
       const adapter = getAdapterForIntegration(integration)
       if (adapter) {
+        adaptersMap.set(integration.id, adapter)
         adaptersMap.set(integration.type, adapter)
-        if (integration.type === 'mirakl_custom') {
+        if (integration.type === 'loom') {
+          adaptersMap.set(getLoomOrderMarketplaceKey(integration), adapter)
+          const customName = (integration.metadata as any)?.customName
+          if (customName) {
+            adaptersMap.set(customName.toLowerCase(), adapter)
+          }
+        } else if (integration.type === 'mirakl_custom') {
           const customName = (integration.metadata as any)?.customName
           if (customName) {
             adaptersMap.set(customName.toLowerCase(), adapter)
@@ -268,7 +270,9 @@ export async function generateHermesLabelsAction(orderIds?: string[], parcelClas
 
         // Confirm shipment in marketplace
         if (!isReplacementLabel) {
-          const adapter = adaptersMap.get(order.marketplace)
+          const adapter =
+            adaptersMap.get((order.rawPayload as any)?._integrationId || '') ||
+            adaptersMap.get(order.marketplace)
           if (adapter && typeof adapter.confirmShipment === 'function' && order.marketplaceOrderId) {
             console.log(`[Hermes-Action] Triggering confirmation for ${order.marketplaceOrderId} on ${order.marketplace} with tracking ${trackingNumber}`)
             try {
@@ -299,7 +303,7 @@ export async function generateHermesLabelsAction(orderIds?: string[], parcelClas
                 .where(eq(orders.id, order.id))
 
               // Auto-download invoice after shipping confirmation if enabled
-              const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
+              const integration = findIntegrationForOrderLocal(activeIntegrations, order)
               const downloadInvoice = integration ? !!(integration.metadata as any)?.downloadInvoice : false
               if (downloadInvoice) {
                 console.log(`[Hermes-Action] Scheduled invoice download for order ${order.marketplaceOrderId}`)
@@ -528,8 +532,15 @@ export async function generateDhlLabelsAction(
     for (const integration of activeIntegrations) {
       const adapter = getAdapterForIntegration(integration)
       if (adapter) {
+        adaptersMap.set(integration.id, adapter)
         adaptersMap.set(integration.type, adapter)
-        if (integration.type === 'mirakl_custom') {
+        if (integration.type === 'loom') {
+          adaptersMap.set(getLoomOrderMarketplaceKey(integration), adapter)
+          const customName = (integration.metadata as any)?.customName
+          if (customName) {
+            adaptersMap.set(customName.toLowerCase(), adapter)
+          }
+        } else if (integration.type === 'mirakl_custom') {
           const customName = (integration.metadata as any)?.customName
           if (customName) {
             adaptersMap.set(customName.toLowerCase(), adapter)
@@ -664,7 +675,9 @@ export async function generateDhlLabelsAction(
 
         // Confirm shipment in marketplace
         if (!isReplacementLabel) {
-          const adapter = adaptersMap.get(order.marketplace)
+          const adapter =
+            adaptersMap.get((order.rawPayload as any)?._integrationId || '') ||
+            adaptersMap.get(order.marketplace)
           if (adapter && typeof adapter.confirmShipment === 'function' && order.marketplaceOrderId) {
             console.log(`[DHL-Action] Triggering confirmation for ${order.marketplaceOrderId} on ${order.marketplace} with tracking ${trackingNumber}`)
             try {
@@ -695,7 +708,7 @@ export async function generateDhlLabelsAction(
                 .where(eq(orders.id, order.id))
 
               // Auto-download invoice after shipping confirmation if enabled
-              const integration = findIntegrationForOrder(activeIntegrations, order.marketplace)
+              const integration = findIntegrationForOrderLocal(activeIntegrations, order)
               const downloadInvoice = integration ? !!(integration.metadata as any)?.downloadInvoice : false
               if (downloadInvoice) {
                 console.log(`[DHL-Action] Scheduled invoice download for order ${order.marketplaceOrderId}`)
@@ -1274,8 +1287,15 @@ export async function generateDpdLabelsAction(
     for (const integration of activeIntegrations) {
       const adapter = getAdapterForIntegration(integration)
       if (adapter) {
+        adaptersMap.set(integration.id, adapter)
         adaptersMap.set(integration.type, adapter)
-        if (integration.type === 'mirakl_custom') {
+        if (integration.type === 'loom') {
+          adaptersMap.set(getLoomOrderMarketplaceKey(integration), adapter)
+          const customName = (integration.metadata as any)?.customName
+          if (customName) {
+            adaptersMap.set(customName.toLowerCase(), adapter)
+          }
+        } else if (integration.type === 'mirakl_custom') {
           const customName = (integration.metadata as any)?.customName
           if (customName) {
             adaptersMap.set(customName.toLowerCase(), adapter)
@@ -1336,7 +1356,9 @@ export async function generateDpdLabelsAction(
 
         // Confirm shipment in marketplace
         if (!isReplacementLabel) {
-          const adapter = adaptersMap.get(order.marketplace)
+          const adapter =
+            adaptersMap.get((order.rawPayload as any)?._integrationId || '') ||
+            adaptersMap.get(order.marketplace)
           if (adapter && typeof adapter.confirmShipment === 'function' && order.marketplaceOrderId) {
             console.log(`[DPD-Action] Triggering confirmation for ${order.marketplaceOrderId} on ${order.marketplace} with tracking ${trackingNumber}`)
             try {

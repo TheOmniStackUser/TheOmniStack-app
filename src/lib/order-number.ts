@@ -70,6 +70,11 @@ export function getOrderDisplayNumber(order?: OrderLikeForDisplay | null): strin
     if (raw?.orderId) return String(raw.orderId)
   }
 
+  // 6c. Loom (Secret Sales)
+  if (mp === 'loom' || mp.startsWith('loom_')) {
+    if (raw?.order_id) return String(raw.order_id)
+  }
+
   // 7. Manual
   if (mp === 'manual') {
     if (raw?.manualMetadata?.orderNumber) return String(raw.manualMetadata.orderNumber)

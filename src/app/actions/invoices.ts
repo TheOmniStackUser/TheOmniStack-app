@@ -192,11 +192,8 @@ export async function generateMissingInvoicesAction(options: { fetchMarketplace?
         continue
       }
 
-      const integration = activeIntegrations.find(i => 
-        i.type === order.marketplace ||
-        (i.type === 'mirakl_custom' && 
-         ((i.metadata as any)?.customName || '').toLowerCase() === (order.marketplace || '').toLowerCase())
-      )
+      const { findIntegrationForOrder } = await import('@/lib/marketplaces')
+      const integration = findIntegrationForOrder(activeIntegrations, order)
       
       let downloadInvoice = !!(integration?.metadata as any)?.downloadInvoice
       if (integration && !downloadInvoice && !integration.autoInvoice) {

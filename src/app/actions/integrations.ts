@@ -1058,7 +1058,7 @@ export async function disconnectIntegrationAction(type: string, id?: string) {
   if (id) {
     await db
       .update(marketplaceIntegrations)
-      .set({ isActive: false, accessToken: null, refreshToken: null, clientSecret: null })
+      .set({ isActive: false, accessToken: null, refreshToken: null, clientSecret: null, apiKey: null })
       .where(
         and(
           eq(marketplaceIntegrations.companyId, activeCompanyId),
@@ -1484,4 +1484,261 @@ export async function updateAmazonConfigAction(importFba: boolean) {
       .where(eq(marketplaceIntegrations.id, existing.id))
   }
   revalidatePath('/integrations')
+}
+
+// ─── Secret Sales (Loom) ───────────────────────────────────────────────────────
+const LoomIntegrationSchema = z.object({
+  id: z.string().uuid().optional().nullable(),
+  shopCode: z.string().trim().min(1, { message: 'Shop-Code (z.B. DE, NL, SE, TBD, VD) ist erforderlich.' }),
+  shopLabel: z.string().trim().optional().transform((v) => v || ''),
+  baseUrl: z.string().trim().min(1, { message: 'Loom API Base URL ist erforderlich.' }),
+  apiKey: z.string().optional().transform((v) => (v ? v.trim() : '')),
+  currency: z.enum(['EUR', 'SEK', 'GBP', 'PLN', 'CHF']).default('EUR'),
+  syncStock: z.boolean().default(false),
+  syncPrice: z.boolean().default(false),
+  syncOrders: z.boolean().default(false),
+  autoAcceptOrders: z.boolean().default(true),
+})
+
+export async function saveLoomIntegrationAction(
+  _state: IntegrationFormState,
+  formData: FormData
+): Promise<IntegrationFormState> {
+  const auth = await requireAuth()
+  const { ensureLoomSchemaReady } = await import('@/db/ensure-loom-schema')
+  await ensureLoomSchemaReady()
+
+  const {
+    normalizeLoomShopCode,
+    normalizeLoomBaseUrl,
+    isValidLoomBaseUrl,
+    getLoomShopPreset,
+    buildDefaultLoomProductSync,
+  } = await import('@/lib/loom-config')
+  const { encryptSecret } = await import('@/lib/secret-crypto')
+
+  const rawId = formData.get('id')
+  const validated = LoomIntegrationSchema.safeParse({
+    id: typeof rawId === 'string' && rawId.trim() ? rawId.trim() : null,
+    shopCode: formData.get('shopCode'),
+    shopLabel: formData.get('shopLabel') || '',
+    baseUrl: formData.get('baseUrl') || '',
+    apiKey: formData.get('apiKey') || '',
+    currency: formData.get('currency') || 'EUR',
+    syncStock: formData.get('syncStock') === 'true' || formData.get('syncStock') === 'on',
+    syncPrice: formData.get('syncPrice') === 'true' || formData.get('syncPrice') === 'on',
+    syncOrders: formData.get('syncOrders') === 'true' || formData.get('syncOrders') === 'on',
+    autoAcceptOrders: formData.get('autoAcceptOrders') !== 'false',
+  })
+
+  if (!validated.success) {
+    return { errors: validated.error.flatten().fieldErrors }
+  }
+
+  const data = validated.data
+  const shopCode = normalizeLoomShopCode(data.shopCode)
+  if (!shopCode) {
+    return { errors: { shopCode: ['Bitte einen gültigen Shop-Code angeben (z.B. DE, NL, SE, TBD, VD).'] } }
+  }
+
+  const baseUrl = normalizeLoomBaseUrl(data.baseUrl)
+  if (!isValidLoomBaseUrl(baseUrl)) {
+    return { errors: { baseUrl: ['Bitte eine gültige Base URL inkl. https:// angeben.'] } }
+  }
+
+  let existing: any = null
+  if (data.id) {
+    const [found] = await db
+      .select()
+      .from(marketplaceIntegrations)
+      .where(
+        and(
+          eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+          eq(marketplaceIntegrations.id, data.id),
+          eq(marketplaceIntegrations.type, 'loom')
+        )
+      )
+      .limit(1)
+    existing = found || null
+  } else {
+    const [found] = await db
+      .select()
+      .from(marketplaceIntegrations)
+      .where(
+        and(
+          eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+          eq(marketplaceIntegrations.type, 'loom'),
+          eq(marketplaceIntegrations.sellerId, shopCode)
+        )
+      )
+      .limit(1)
+    existing = found || null
+  }
+
+  const encryptedApiKey = data.apiKey ? encryptSecret(data.apiKey) : existing?.apiKey || null
+  if (!encryptedApiKey) {
+    return { errors: { apiKey: ['Loom API-Key (X-Api-Key) ist erforderlich.'] } }
+  }
+
+  const preset = getLoomShopPreset(shopCode)
+  const shopLabel = data.shopLabel || preset?.label || `Loom ${shopCode}`
+
+  const existingMeta = (existing?.metadata as Record<string, any>) || {}
+  const existingLoom = (existingMeta.loom as Record<string, any>) || {}
+  const existingProductSync = (existingMeta.productSync as Record<string, any>) || {}
+
+  const defaultProductSync = buildDefaultLoomProductSync(shopCode, {
+    syncStock: data.syncStock,
+    syncPrice: data.syncPrice,
+    currency: data.currency,
+  })
+
+  const nextProductSync = {
+    ...defaultProductSync,
+    ...existingProductSync,
+    enabled: data.syncStock || data.syncPrice,
+    syncStock: data.syncStock,
+    syncPrice: data.syncPrice,
+    targetCurrency: data.currency,
+    enableCurrencyConversion:
+      existingProductSync.enableCurrencyConversion !== undefined
+        ? existingProductSync.enableCurrencyConversion
+        : data.currency !== 'EUR',
+  }
+
+  const nextLoomMeta = {
+    ...existingLoom,
+    shopCode,
+    shopLabel,
+    baseUrl,
+    currency: data.currency,
+    syncStock: data.syncStock,
+    syncPrice: data.syncPrice,
+    syncOrders: data.syncOrders,
+    autoAcceptOrders: data.autoAcceptOrders,
+  }
+
+  const nextMetadata = {
+    ...existingMeta,
+    customName: shopLabel,
+    loom: nextLoomMeta,
+    productSync: nextProductSync,
+  }
+
+  if (existing) {
+    await db
+      .update(marketplaceIntegrations)
+      .set({
+        sellerId: shopCode,
+        apiKey: encryptedApiKey,
+        environment: baseUrl,
+        metadata: nextMetadata,
+        isActive: true,
+        updatedAt: new Date(),
+      })
+      .where(eq(marketplaceIntegrations.id, existing.id))
+  } else {
+    await db.insert(marketplaceIntegrations).values({
+      companyId: auth.activeCompanyId,
+      type: 'loom',
+      sellerId: shopCode,
+      apiKey: encryptedApiKey,
+      environment: baseUrl,
+      metadata: nextMetadata,
+    })
+  }
+
+  revalidatePath('/integrations')
+  revalidatePath('/products/settings')
+  revalidatePath('/products/import')
+  revalidatePath('/orders')
+  return { success: true, message: `${shopLabel} wurde gespeichert!` }
+}
+
+export async function testLoomConnectionAction(input: {
+  integrationId?: string
+  baseUrl?: string
+  apiKey?: string
+}): Promise<{ success: boolean; message: string; carrierCount?: number }> {
+  const auth = await requireAuth()
+  const { normalizeLoomBaseUrl, isValidLoomBaseUrl, resolveLoomConfigFromIntegration } = await import('@/lib/loom-config')
+  const { LoomApiClient } = await import('@/lib/loom-client')
+
+  let storedBaseUrl = ''
+  let storedApiKey = ''
+  let existingMeta: Record<string, any> = {}
+
+  if (input.integrationId) {
+    const [existing] = await db
+      .select()
+      .from(marketplaceIntegrations)
+      .where(
+        and(
+          eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+          eq(marketplaceIntegrations.id, input.integrationId),
+          eq(marketplaceIntegrations.type, 'loom')
+        )
+      )
+      .limit(1)
+    if (existing) {
+      const resolved = resolveLoomConfigFromIntegration(existing)
+      storedBaseUrl = resolved.baseUrl
+      storedApiKey = resolved.apiKey
+      existingMeta = (existing.metadata as Record<string, any>) || {}
+    }
+  }
+
+  const baseUrl = normalizeLoomBaseUrl(input.baseUrl || storedBaseUrl)
+  const apiKey = (input.apiKey || '').trim() || storedApiKey
+
+  if (!isValidLoomBaseUrl(baseUrl)) {
+    return { success: false, message: 'Bitte zuerst eine gültige Loom Base URL (inkl. https://) eingeben.' }
+  }
+  if (!apiKey) {
+    return { success: false, message: 'Bitte zuerst den Loom API-Key (X-Api-Key) eingeben.' }
+  }
+
+  const client = new LoomApiClient({ baseUrl, apiKey, maxRetries: 1 })
+  let ok = false
+  let message = ''
+  let carrierCount: number | undefined
+
+  try {
+    const res = await client.testConnection()
+    ok = res.ok
+    message = res.message
+    carrierCount = res.carrierCount
+  } catch (err: any) {
+    ok = false
+    message = err?.message || 'Verbindungstest zu Loom fehlgeschlagen.'
+  }
+
+  if (input.integrationId) {
+    try {
+      const existingLoom = (existingMeta.loom as Record<string, any>) || {}
+      await db
+        .update(marketplaceIntegrations)
+        .set({
+          metadata: {
+            ...existingMeta,
+            loom: {
+              ...existingLoom,
+              lastConnectionTestAt: Date.now(),
+              lastConnectionTestOk: ok,
+              lastConnectionTestMessage: message,
+            },
+          },
+        })
+        .where(
+          and(
+            eq(marketplaceIntegrations.companyId, auth.activeCompanyId),
+            eq(marketplaceIntegrations.id, input.integrationId)
+          )
+        )
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return { success: ok, message, carrierCount }
 }

@@ -28,6 +28,11 @@ function getMarketplaceDisplayName(integration: PreorderIntegrationItem) {
     mirakl_mediamarkt: 'MediaMarkt',
     mirakl_custom: 'Custom Mirakl',
     galaxus: 'Galaxus (DE)',
+    loom: 'Loom (Secret Sales)',
+  }
+  if (integration.type === 'loom') {
+    const shopName = (integration.metadata as any)?.loom?.shopName || (integration.metadata as any)?.customName
+    return shopName || 'Loom (Secret Sales)'
   }
   return names[integration.type] || integration.type
 }

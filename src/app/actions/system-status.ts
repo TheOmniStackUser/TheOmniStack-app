@@ -23,6 +23,7 @@ const integrationTypeToServiceMap: Record<string, string> = {
   'woocommerce': 'woocommerce',
   'shopware': 'shopware',
   'galaxus': 'galaxus',
+  'loom': 'loom',
 }
 
 export async function getSystemStatusData() {

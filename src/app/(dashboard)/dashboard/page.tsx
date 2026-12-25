@@ -24,6 +24,12 @@ function getMarketplaceName(id: string) {
   if (id === 'woocommerce') return 'WooCommerce'
   if (id === 'shopware') return 'Shopware'
   if (id === 'galaxus') return 'Galaxus (DE)'
+  if (id === 'loom') return 'Loom (Secret Sales)'
+  if (id === 'loom_de') return 'Loom DE (Secret Sales)'
+  if (id === 'loom_nl') return 'Loom NL (Secret Sales)'
+  if (id === 'loom_se') return 'Loom SE (Afound)'
+  if (id === 'loom_tbd') return 'Loom TBD (ToBeDressed)'
+  if (id === 'loom_vd') return 'Loom VD (V&D)'
   if (id === 'manual') return 'Manuell'
   return id.charAt(0).toUpperCase() + id.slice(1)
 }

@@ -24,6 +24,7 @@ import {
 import { getInvoiceLogsAction, deleteDraftAction } from '@/app/actions/manual-invoice'
 import { exportInvoiceJournalAction } from '@/app/actions/export'
 import { getInvoiceDunningLogsAction, addDunningExclusionAction, getDunningRulesAction, saveDunningRulesAction } from '@/app/actions/dunning'
+import { formatLoomDisplayName, getLoomOrderMarketplaceKey, isLoomMarketplace } from '@/lib/loom-config'
 
 interface Invoice {
   id: string
@@ -89,6 +90,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
   if (lower === 'galaxus') return 'Galaxus (DE)'
+  if (isLoomMarketplace(lower)) return formatLoomDisplayName(lower)
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -150,6 +152,9 @@ const getMarketplaceBadgeStyle = (mp: string | null) => {
     case 'galaxus':
       return { backgroundColor: '#e6f4fb', color: '#0369a1' }
     default:
+      if (isLoomMarketplace(norm)) {
+        return { backgroundColor: '#fdf2f8', color: '#9d174d' }
+      }
       // Custom Mirakl integration style (nice clean green)
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
   }
@@ -176,6 +181,7 @@ export function InvoiceList({
   hasShopifyIntegration = false,
   hasGalaxusIntegration = false,
   customMiraklIntegrations = [],
+  loomIntegrations = [],
   company,
   initialEmailTemplate = null,
   currentUserName = '',
@@ -192,6 +198,7 @@ export function InvoiceList({
   hasShopifyIntegration?: boolean
   hasGalaxusIntegration?: boolean
   customMiraklIntegrations?: any[]
+  loomIntegrations?: any[]
   company?: {
     email: string | null
     smtpSettings: any
@@ -246,6 +253,14 @@ export function InvoiceList({
       } else {
         other.push({ value, label })
       }
+    })
+
+    // Loom (Secret Sales Group) integrations
+    loomIntegrations.forEach((integration) => {
+      secretSales.push({
+        value: getLoomOrderMarketplaceKey(integration),
+        label: formatLoomDisplayName(integration),
+      })
     })
 
     const sortFn = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label, 'de')
@@ -1231,11 +1246,11 @@ export function InvoiceList({
         const isDecathlon = invoiceMp === 'mirakl_decathlon' || invoiceMp === 'mirakl_decathlon_eu' || invoiceMp.startsWith('decathlon') || invoiceMp === 'mirakl_custom'
         if (!isDecathlon) return false
       } else if (targetMp === 'group_secret_sales') {
-        const isSecretSales = invoiceMp.startsWith('secret sales')
+        const isSecretSales = invoiceMp.startsWith('secret sales') || isLoomMarketplace(invoiceMp)
         if (!isSecretSales) return false
       } else if (targetMp === 'group_other') {
         const isDecathlon = invoiceMp === 'mirakl_decathlon' || invoiceMp === 'mirakl_decathlon_eu' || invoiceMp.startsWith('decathlon') || invoiceMp === 'mirakl_custom'
-        const isSecretSales = invoiceMp.startsWith('secret sales')
+        const isSecretSales = invoiceMp.startsWith('secret sales') || isLoomMarketplace(invoiceMp)
         const isDirect = ['otto', 'aboutyou', 'shopify', 'kaufland', 'ebay', 'amazon', 'galaxus'].includes(invoiceMp)
         if (invoiceMp === 'manual' || invoiceMp === '' || isDecathlon || isSecretSales || isDirect) return false
       } else if (invoiceMp !== targetMp) {

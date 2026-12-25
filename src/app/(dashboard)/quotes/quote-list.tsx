@@ -8,6 +8,7 @@ import { convertQuoteAction, convertQuoteToOrderAction, deleteQuoteAction, saveQ
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Copy } from 'lucide-react'
+import { formatLoomDisplayName, isLoomMarketplace } from '@/lib/loom-config'
 
 interface Quote {
   id: string
@@ -56,6 +57,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
   if (lower === 'galaxus') return 'Galaxus (DE)'
+  if (isLoomMarketplace(lower)) return formatLoomDisplayName(lower)
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -118,6 +120,9 @@ const getMarketplaceBadgeStyle = (mp: string | null) => {
     case 'galaxus':
       return { backgroundColor: '#e6f4fb', color: '#0369a1' }
     default:
+      if (isLoomMarketplace(norm)) {
+        return { backgroundColor: '#fdf2f8', color: '#9d174d' }
+      }
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
   }
 }

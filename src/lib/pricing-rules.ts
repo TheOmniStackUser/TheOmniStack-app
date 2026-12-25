@@ -1,4 +1,5 @@
 import type { MarketplaceSyncSettings, MarketplacePriceRule } from '@/app/actions/products'
+import { formatLoomDisplayName, getLoomOrderMarketplaceKey } from './loom-config'
 
 export interface ChannelPriceRule {
   integrationId: string
@@ -55,6 +56,7 @@ export function formatChannelDisplayName(integration: {
     woocommerce: 'WooCommerce',
     shopware: 'Shopware',
     galaxus: 'Galaxus (DE)',
+    loom: 'Secret Sales (Loom)',
     mirakl_custom: 'Marktplatz',
   }
 
@@ -66,15 +68,19 @@ export function formatChannelDisplayName(integration: {
   }
 
   const customName = meta?.customName?.trim()
+  const loomName = type === 'loom' ? formatLoomDisplayName(integration as any) : null
   const displayName =
     (shopifyName ? `Shopify (${shopifyName})` : null) ||
+    loomName ||
     customName ||
     fallbackNames[type] ||
     type
 
   // Normalize canonical marketplace name
   let marketplace = type.toLowerCase()
-  if (type === 'mirakl_custom') {
+  if (type === 'loom') {
+    marketplace = getLoomOrderMarketplaceKey(integration as any)
+  } else if (type === 'mirakl_custom') {
     const cn = (customName || '').toLowerCase()
     if (cn.includes('limango')) marketplace = 'limango'
     else if (cn.includes('secret') || cn.includes('secretsales')) marketplace = 'secretsales'
@@ -365,9 +371,20 @@ export function calculateChannelPrice(params: {
   const isKaufland = rule.marketplace === 'kaufland' || rule.channel === 'kaufland'
   const isAboutYou = rule.marketplace === 'aboutyou' || rule.channel === 'aboutyou'
   const isGalaxus = rule.marketplace === 'galaxus' || rule.channel === 'galaxus'
+  const isLoom = rule.channel === 'loom' || rule.marketplace === 'loom' || rule.marketplace.startsWith('loom_')
 
   let payload: Record<string, any>
-  if (isKaufland) {
+  if (isLoom) {
+    const discounted =
+      finalReducedPrice !== null && finalReducedPrice > 0
+        ? Math.min(finalReducedPrice, finalRegularPrice)
+        : finalRegularPrice
+    payload = {
+      sku: mapping?.marketplaceSku || product.sku,
+      price: finalRegularPrice,
+      discounted_price: discounted,
+    }
+  } else if (isKaufland) {
     payload = {
       ...(mapping?.marketplaceProductId ? { id_unit: mapping.marketplaceProductId } : {}),
       listing_price: Math.round(finalPrice * 100),

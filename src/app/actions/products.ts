@@ -61,9 +61,18 @@ export async function updateMarketplaceSyncSettings(
 
   // Merge the new sync settings into the existing metadata
   const existingMetadata = (integration.metadata as Record<string, any>) || {}
-  const updatedMetadata = {
+  const updatedMetadata: Record<string, any> = {
     ...existingMetadata,
     productSync: settings,
+  }
+  if (integration.type === 'loom') {
+    const existingLoom = (existingMetadata.loom as Record<string, any>) || {}
+    updatedMetadata.loom = {
+      ...existingLoom,
+      syncStock: Boolean(settings.enabled && settings.syncStock),
+      syncPrice: Boolean(settings.enabled && settings.syncPrice),
+      ...(settings.targetCurrency ? { currency: settings.targetCurrency } : {}),
+    }
   }
 
   await db

@@ -4,9 +4,11 @@ import { useState, useEffect } from 'react'
 import { triggerManualSyncAction } from '@/app/actions/sync'
 import { useRouter } from 'next/navigation'
 import { formatMarketplaceName } from '@/lib/marketplaces'
+import { formatLoomDisplayName } from '@/lib/loom-config'
 
 export function ManualImport({ 
   customMiraklIntegrations = [],
+  loomIntegrations = [],
   shopifyIntegrations = [],
   hasKauflandIntegration = false,
   hasEbayIntegration = false,
@@ -19,6 +21,7 @@ export function ManualImport({
   hasGalaxusIntegration = false,
 }: { 
   customMiraklIntegrations?: any[]
+  loomIntegrations?: any[]
   shopifyIntegrations?: any[]
   hasKauflandIntegration?: boolean
   hasEbayIntegration?: boolean
@@ -102,6 +105,15 @@ export function ManualImport({
       } else {
         other.push({ value, label })
       }
+    })
+
+    // Loom (Secret Sales Group) integrations
+    loomIntegrations.forEach((integration) => {
+      if (!integration.apiKey) return
+      secretSales.push({
+        value: `loom_${integration.id}`,
+        label: formatLoomDisplayName(integration),
+      })
     })
 
     const sortFn = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label, 'de')

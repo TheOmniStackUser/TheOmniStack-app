@@ -125,6 +125,7 @@ export default async function DeliveryNotesPage() {
   ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
 
   const customMiraklIntegrations = integrations.filter(i => i.type === 'mirakl_custom')
+  const loomIntegrations = integrations.filter(i => i.type === 'loom')
 
   const hasKauflandIntegration = integrations.some(i => i.type === 'kaufland' && i.clientId && i.clientSecret)
   const hasEbayIntegration = integrations.some(i => i.type === 'ebay' && i.refreshToken)
@@ -171,6 +172,7 @@ export default async function DeliveryNotesPage() {
         hasShopifyIntegration={hasShopifyIntegration}
         hasGalaxusIntegration={hasGalaxusIntegration}
         customMiraklIntegrations={customMiraklIntegrations}
+        loomIntegrations={loomIntegrations}
         company={company ? { email: company.email, smtpSettings: company.smtpSettings } : undefined}
         initialEmailTemplate={emailTemplate}
         currentUserName={currentUser?.name || ''}

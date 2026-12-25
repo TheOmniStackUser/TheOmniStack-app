@@ -30,6 +30,7 @@ export const systemServicesEnum = pgEnum('system_service', [
   'shopware',
   'dpd',
   'galaxus',
+  'loom',
 ])
 
 export const serviceNamesMap: Record<string, string> = {
@@ -49,6 +50,7 @@ export const serviceNamesMap: Record<string, string> = {
   'mirakl_decathlon_eu': 'Decathlon EU (Mirakl)',
   'mirakl_mediamarkt': 'MediaMarkt (Mirakl)',
   'mirakl_custom': 'Mirakl (Custom)',
+  'loom': 'Secret Sales (Loom)',
   'kaufland': 'Kaufland',
   'ebay': 'eBay',
   'woocommerce': 'WooCommerce',
@@ -114,6 +116,7 @@ export const serviceCategoryMap: Record<string, ServiceCategory> = {
   mirakl_decathlon_eu: 'marketplace',
   mirakl_mediamarkt: 'marketplace',
   mirakl_custom: 'marketplace',
+  loom: 'marketplace',
   galaxus: 'marketplace',
   shopify: 'shop',
   shopware: 'shop',
@@ -138,6 +141,7 @@ export const serviceBrandMap: Record<string, { badgeText: string; bgClass: strin
   mirakl_decathlon_eu: { badgeText: 'Decathlon EU', bgClass: 'bg-sky-500/10 border-sky-500/30', textClass: 'text-sky-700' },
   mirakl_mediamarkt: { badgeText: 'MediaMarkt', bgClass: 'bg-red-500/10 border-red-500/30', textClass: 'text-red-700' },
   mirakl_custom: { badgeText: 'Mirakl', bgClass: 'bg-violet-500/10 border-violet-500/30', textClass: 'text-violet-700' },
+  loom: { badgeText: 'Loom', bgClass: 'bg-teal-500/10 border-teal-500/30', textClass: 'text-teal-700' },
   shopify: { badgeText: 'Shopify', bgClass: 'bg-emerald-500/10 border-emerald-500/30', textClass: 'text-emerald-700' },
   shopware: { badgeText: 'Shopware', bgClass: 'bg-blue-500/10 border-blue-500/30', textClass: 'text-blue-700' },
   woocommerce: { badgeText: 'Woo', bgClass: 'bg-purple-500/10 border-purple-500/30', textClass: 'text-purple-700' },

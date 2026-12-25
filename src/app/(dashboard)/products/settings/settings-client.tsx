@@ -50,11 +50,16 @@ function IntegrationCard({
 }) {
   const metadata = (integration.metadata as any) || {}
   const customNameLower = (metadata?.customName || '').toLowerCase()
-  const isSekMarketplace = customNameLower.includes('se') || metadata?.shopId === '4362'
-  const isPlnMarketplace = customNameLower.includes('pl') || metadata?.shopId === '9883'
-  const isCzkMarketplace = customNameLower.includes('cz') || metadata?.shopId === '11560'
-  const isHufMarketplace = customNameLower.includes('hu') || metadata?.shopId === '10737'
-  const isChfMarketplace = customNameLower.includes('ch') || metadata?.shopId === '14276'
+  const isLoomIntegration = integration.type === 'loom'
+  const loomCurrency = String(metadata?.loom?.currency || '').toUpperCase()
+  const loomShopCode = String(metadata?.loom?.shopCode || '').toUpperCase()
+  const isSekMarketplace = isLoomIntegration
+    ? (loomShopCode === 'SE' || loomCurrency === 'SEK')
+    : (customNameLower.includes('se') || metadata?.shopId === '4362')
+  const isPlnMarketplace = !isLoomIntegration && (customNameLower.includes('pl') || metadata?.shopId === '9883')
+  const isCzkMarketplace = !isLoomIntegration && (customNameLower.includes('cz') || metadata?.shopId === '11560')
+  const isHufMarketplace = !isLoomIntegration && (customNameLower.includes('hu') || metadata?.shopId === '10737')
+  const isChfMarketplace = !isLoomIntegration && (customNameLower.includes('ch') || metadata?.shopId === '14276')
 
   const detectedCurrency = isSekMarketplace ? 'SEK' : isPlnMarketplace ? 'PLN' : isCzkMarketplace ? 'CZK' : isHufMarketplace ? 'HUF' : isChfMarketplace ? 'CHF' : 'EUR'
   const detectedRate = isSekMarketplace ? 11.0 : isPlnMarketplace ? 4.3 : isCzkMarketplace ? 25.0 : isHufMarketplace ? 400.0 : isChfMarketplace ? 0.95 : 1.0

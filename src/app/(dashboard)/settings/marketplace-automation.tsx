@@ -164,6 +164,10 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
       const customName = getMarketplaceMetadata(int.metadata).customName
       return customName ? `${customName} (Mirakl)` : 'Anderer Mirakl Marktplatz'
     }
+    if (int.type === 'loom') {
+      const meta = int.metadata as any
+      return meta?.customName || meta?.loom?.shopName || 'Loom (Secret Sales)'
+    }
     const labels: Record<string, string> = {
       'amazon': 'Amazon SP-API',
       'otto': 'Otto Market',
@@ -175,6 +179,7 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
       'kaufland': 'Kaufland',
       'ebay': 'eBay',
       'galaxus': 'Galaxus (DE)',
+      'loom': 'Loom (Secret Sales)',
     }
     return labels[int.type] || int.type
   }
@@ -251,6 +256,8 @@ export function MarketplaceAutomation({ integrations }: { integrations: Integrat
                           <span className="font-bold text-blue-600 text-xs">EBAY</span>
                         ) : int.type === 'galaxus' ? (
                           <span className="font-bold text-slate-900 text-xs">GLX</span>
+                        ) : int.type === 'loom' ? (
+                          <span className="font-bold text-pink-700 text-xs">LOOM</span>
                         ) : (
                           <RefreshCw className="text-blue-500 w-5 h-5" />
                         )}

@@ -30,6 +30,7 @@ import { getMarketplaceShippingInfo } from '@/lib/order-dates'
 import { getOrderDisplayNumber } from '@/lib/order-number'
 import { calculateOrderRefundStats, allocateRefundsToOrderItems } from '@/lib/order-refunds'
 import { isAmazonSwitzerlandOrder, getOrderNoInvoiceReason, getOrderReplacementDetails } from '@/lib/orders'
+import { formatLoomDisplayName, getLoomOrderMarketplaceKey, isLoomMarketplace } from '@/lib/loom-config'
 
 export type OrderWithItems = Order & { items: OrderItem[], returns?: any[], invoice?: (Invoice & { logs?: InvoiceLog[] }) | null }
 
@@ -220,6 +221,7 @@ const formatMarketplaceName = (mp: string | null, shippingCountry?: string | nul
   if (lower === 'ebay') return 'eBay'
   if (lower === 'etsy') return 'Etsy'
   if (lower === 'galaxus') return 'Galaxus'
+  if (isLoomMarketplace(lower)) return formatLoomDisplayName(lower)
 
   let resolvedName = mp
   if (lower === 'mirakl_custom') {
@@ -332,6 +334,9 @@ const getMarketplaceBadgeStyle = (mp: string) => {
     case 'galaxus':
       return { backgroundColor: '#f1f5f9', color: '#0f172a' }
     default:
+      if (isLoomMarketplace(lowerMp)) {
+        return { backgroundColor: '#fdf2f8', color: '#9d174d' }
+      }
       // Custom Mirakl integration style (nice clean green)
       return { backgroundColor: '#e8f5e9', color: '#1b5e20' }
   }
@@ -357,7 +362,8 @@ const Tooltip = ({ title, subtitle, children }: { title: string; subtitle: strin
 
 const getOrderProgressStates = (order: OrderWithItems, customMiraklIntegrations: any[] = []) => {
   const customMpNames = customMiraklIntegrations.map((i: any) => (i.metadata?.customName || '').toLowerCase())
-  const isMarketplacePrepaid = ['otto', 'amazon', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_mediamarkt', 'aboutyou', 'kaufland', 'ebay', 'etsy', 'galaxus'].includes(order.marketplace?.toLowerCase() || '') || customMpNames.includes(order.marketplace?.toLowerCase() || '')
+  const orderMpLower = order.marketplace?.toLowerCase() || ''
+  const isMarketplacePrepaid = ['otto', 'amazon', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_mediamarkt', 'aboutyou', 'kaufland', 'ebay', 'etsy', 'galaxus'].includes(orderMpLower) || isLoomMarketplace(orderMpLower) || customMpNames.includes(orderMpLower)
   const isShopifyPaid = order.marketplace === 'shopify' && ((order.rawPayload as any)?.financial_status === 'paid' || (order.rawPayload as any)?.financial_status === undefined)
   const paymentLog = order.invoice?.logs?.find((l: any) => l.action === 'payment')
   const isInvoicePaid = !!paymentLog
@@ -388,7 +394,7 @@ const renderOrderProgress = (order: OrderWithItems, customMiraklIntegrations: an
     if (paymentLog) {
       const paymentDate = paymentLog.createdAt ? format(new Date(paymentLog.createdAt), 'dd.MM.yyyy HH:mm', { locale: de }) : ''
       paidTooltipSubtitle = `Zahlung erfasst am ${paymentDate}`
-    } else if (['otto', 'amazon', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_mediamarkt', 'aboutyou', 'kaufland', 'ebay', 'etsy', 'galaxus'].includes(order.marketplace?.toLowerCase() || '') || customMiraklIntegrations.map((i: any) => (i.metadata?.customName || '').toLowerCase()).includes(order.marketplace?.toLowerCase() || '')) {
+    } else if (['otto', 'amazon', 'mirakl_decathlon', 'mirakl_decathlon_eu', 'mirakl_mediamarkt', 'aboutyou', 'kaufland', 'ebay', 'etsy', 'galaxus'].includes(order.marketplace?.toLowerCase() || '') || isLoomMarketplace(order.marketplace) || customMiraklIntegrations.map((i: any) => (i.metadata?.customName || '').toLowerCase()).includes(order.marketplace?.toLowerCase() || '')) {
       paidTooltipSubtitle = `Zahlung über ${formatMarketplaceName(order.marketplace, order.shippingCountry)}`
     } else if (order.marketplace === 'shopify') {
       paidTooltipSubtitle = "Zahlung über Shopify abgewickelt"
@@ -507,6 +513,7 @@ export function OrdersTable({
   urlParams = {} as any,
   hermesDefaultParcelClass = 'XS',
   customMiraklIntegrations = [],
+  loomIntegrations = [],
   dhlConfig = null,
   dpdConfig = null,
   hasDpdIntegration = false,
@@ -530,6 +537,7 @@ export function OrdersTable({
   urlParams?: any
   hermesDefaultParcelClass?: string
   customMiraklIntegrations?: any[]
+  loomIntegrations?: any[]
   dhlConfig?: DhlConfig | null
   dpdConfig?: Partial<DpdConfig> | null
   hasDpdIntegration?: boolean
@@ -728,6 +736,14 @@ export function OrdersTable({
       } else {
         other.push({ value, label })
       }
+    })
+
+    // 4. Loom (Secret Sales Group) integrations
+    loomIntegrations.forEach((integration) => {
+      secretSales.push({
+        value: getLoomOrderMarketplaceKey(integration),
+        label: formatLoomDisplayName(integration),
+      })
     })
 
     // Extract from globally available combinations if passed (fixes pagination issue)

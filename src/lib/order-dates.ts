@@ -251,6 +251,25 @@ export function getMarketplaceShippingInfo(order: {
     }
   }
 
+  // 8. LOOM (Secret Sales)
+  else if ((mp === 'loom' || mp.startsWith('loom_')) && Array.isArray(raw?.order_lines)) {
+    for (const line of raw.order_lines as any[]) {
+      const latest = parseDateSafe(line?.delivery_date?.latest || line?.delivery_date?.earliest)
+      if (latest) {
+        if (!targetDate || latest > targetDate) {
+          targetDate = latest
+          dateType = 'delivery'
+        }
+        itemDates.push({
+          sku: line?.provider_sku || line?.operator_sku || undefined,
+          title: line?.product_title || line?.title || undefined,
+          expectedDeliveryDate: latest,
+          isPreOrder: false,
+        })
+      }
+    }
+  }
+
   // Fallback to manual date if set
   if (!targetDate && manualDate) {
     targetDate = manualDate

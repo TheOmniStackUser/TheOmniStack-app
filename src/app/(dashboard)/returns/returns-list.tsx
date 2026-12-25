@@ -12,6 +12,7 @@ import {
   getOrderDetailsAction
 } from '@/app/actions/returns'
 import { Copy, MoreHorizontal } from 'lucide-react'
+import { formatLoomDisplayName, isLoomMarketplace } from '@/lib/loom-config'
 
 interface ScannedItem {
   id?: string
@@ -60,6 +61,7 @@ export function ReturnsList({
     if (lowerKey === 'shopware') return 'Shopware';
     if (lowerKey === 'mirakl_mediamarkt') return 'MediaMarkt';
     if (lowerKey === 'mirakl_decathlon' || lowerKey === 'mirakl_decathlon_eu') return 'Decathlon';
+    if (isLoomMarketplace(lowerKey)) return formatLoomDisplayName(lowerKey);
     
     // Auto-capitalize words for things like "decathlon pl" -> "Decathlon PL", "secret sales se" -> "Secret Sales SE"
     return mpKey.split(' ').map(word => {
@@ -330,12 +332,14 @@ export function ReturnsList({
       } else if (marketplaceFilter === 'group_decathlon') {
         matchesMarketplace = label.startsWith('Decathlon');
       } else if (marketplaceFilter === 'group_secret_sales') {
-        matchesMarketplace = label.startsWith('Secret Sales');
+        matchesMarketplace = label.startsWith('Secret Sales') || label.startsWith('Loom') || isLoomMarketplace(log.marketplace);
       } else if (marketplaceFilter === 'group_other') {
-        matchesMarketplace = !directNames.includes(label) && !label.startsWith('Decathlon') && !label.startsWith('Secret Sales');
+        matchesMarketplace = !directNames.includes(label) && !label.startsWith('Decathlon') && !label.startsWith('Secret Sales') && !label.startsWith('Loom') && !isLoomMarketplace(log.marketplace);
       }
     } else {
-      matchesMarketplace = log.marketplace?.toLowerCase() === marketplaceFilter.toLowerCase();
+      matchesMarketplace =
+        log.marketplace?.toLowerCase() === marketplaceFilter.toLowerCase() ||
+        getMarketplaceDisplayName(log.marketplace).toLowerCase() === marketplaceFilter.toLowerCase();
     }
 
     return matchesSearch && matchesStatus && matchesMarketplace

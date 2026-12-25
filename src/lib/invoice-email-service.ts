@@ -5,6 +5,7 @@ import { companies } from '@/db/schema/companies'
 import { invoiceTextTemplates } from '@/db/schema/templates'
 import { marketplaceIntegrations } from '@/db/schema/integrations'
 import { and, eq } from 'drizzle-orm'
+import { findIntegrationForOrder } from '@/lib/marketplaces'
 import { format } from 'date-fns'
 import { de } from 'date-fns/locale'
 
@@ -60,13 +61,7 @@ export async function autoSendInvoiceEmailForOrder(options: AutoSendInvoiceEmail
           )
         )
 
-      integration = activeIntegrations.find(
-        (i: any) =>
-          i.type === order.marketplace ||
-          (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-          (i.type === 'mirakl_custom' &&
-            ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-      ) || null
+      integration = findIntegrationForOrder(activeIntegrations, order) || null
     }
 
     // 3. Verify autoEmailInvoice is enabled (Standard is OFF)
