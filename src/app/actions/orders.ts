@@ -566,12 +566,8 @@ export async function markOrderAsShippedManuallyAction(
           )
         )
 
-      const integration = activeIntegrations.find(i => 
-        i.type === order.marketplace ||
-        (i.type === 'mirakl_decathlon' && order.marketplace === 'Decathlon DE') ||
-        (i.type === 'mirakl_custom' && 
-         ((i.metadata as any)?.customName || '').toLowerCase() === order.marketplace.toLowerCase())
-      )
+      const { findIntegrationForOrder } = await import('@/lib/marketplaces')
+      const integration = findIntegrationForOrder(activeIntegrations, order)
 
       const autoInvoiceEnabledAt = (integration?.metadata as any)?.autoInvoiceEnabledAt
       const thresholdDate = autoInvoiceEnabledAt

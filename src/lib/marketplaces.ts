@@ -175,6 +175,7 @@ export function findIntegrationForOrder<
     id?: string | null
     type: string
     sellerId?: string | null
+    environment?: string | null
     metadata?: any
   }
 >(
@@ -201,6 +202,18 @@ export function findIntegrationForOrder<
   if (integrationIdHint) {
     const byId = activeIntegrations.find((i) => i.id === integrationIdHint)
     if (byId) return byId
+  }
+
+  const shopDomainHint = raw?._shopDomain
+    ? String(raw._shopDomain).replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase()
+    : null
+  if (shopDomainHint) {
+    const byShopDomain = activeIntegrations.find((i) => {
+      if (i.type !== 'shopify') return false
+      const env = (i.environment || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase()
+      return env === shopDomainHint
+    })
+    if (byShopDomain) return byShopDomain
   }
 
   const lowerMp = (marketplace || '').toLowerCase().trim()

@@ -1148,11 +1148,12 @@ export async function generateSingleDhlReturnLabelAction(orderId: string, weight
     if (order.marketplaceConfirmationStatus === 'failed' || order.marketplaceConfirmationStatus === 'pending') {
       try {
         const { marketplaceIntegrations } = await import('@/db/schema/integrations')
-        const [integration] = await db
+        const activeIntegrations = await db
           .select()
           .from(marketplaceIntegrations)
-          .where(and(eq(marketplaceIntegrations.companyId, auth.activeCompanyId), eq(marketplaceIntegrations.type, order.marketplace as any)))
-          .limit(1)
+          .where(and(eq(marketplaceIntegrations.companyId, auth.activeCompanyId), eq(marketplaceIntegrations.isActive, true)))
+
+        const integration = findIntegrationForOrderLocal(activeIntegrations, order)
 
         if (integration) {
           const { getAdapterForIntegration } = await import('@/workers/marketplace-sync')

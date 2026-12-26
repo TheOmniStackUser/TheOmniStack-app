@@ -166,12 +166,27 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     })
   }
 
-  private async getIntegrationForOrder(orderRow: typeof orders.$inferSelect): Promise<typeof marketplaceIntegrations.$inferSelect | null> {
-    if (this.integration) return this.integration
+  private normalizeShopDomain(domain?: string | null): string {
+    if (!domain) return ''
+    return domain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim().toLowerCase()
+  }
 
+  private async getIntegrationForOrder(orderRow: typeof orders.$inferSelect): Promise<typeof marketplaceIntegrations.$inferSelect | null> {
     const rawPayload = (orderRow.rawPayload as any) || {}
-    const targetIntegrationId = rawPayload._integrationId
-    const targetShopDomain = rawPayload._shopDomain
+    const targetIntegrationId = rawPayload._integrationId ? String(rawPayload._integrationId) : null
+    const targetShopDomain = this.normalizeShopDomain(rawPayload._shopDomain)
+
+    if (this.integration) {
+      const currentDomain = this.normalizeShopDomain(this.integration.environment)
+      const idMatches = !targetIntegrationId || this.integration.id === targetIntegrationId
+      const domainMatches = !targetShopDomain || currentDomain === targetShopDomain
+      if (idMatches && domainMatches) {
+        return this.integration
+      }
+      console.warn(
+        `[Shopify] Adapter integration ${this.integration.id} (${this.integration.environment}) does not match order ${orderRow.marketplaceOrderId} (targetId=${targetIntegrationId || 'none'}, targetDomain=${targetShopDomain || 'none'}). Resolving matching integration from DB.`
+      )
+    }
 
     if (targetIntegrationId) {
       const [found] = await db
@@ -189,18 +204,27 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     }
 
     if (targetShopDomain) {
-      const [found] = await db
+      const candidates = await db
         .select()
         .from(marketplaceIntegrations)
         .where(
           and(
-            eq(marketplaceIntegrations.environment, targetShopDomain),
             eq(marketplaceIntegrations.companyId, orderRow.companyId),
+            eq(marketplaceIntegrations.type, 'shopify'),
             eq(marketplaceIntegrations.isActive, true)
           )
         )
-        .limit(1)
-      if (found) return found
+      const matchedByDomain = candidates.find(
+        (c) => this.normalizeShopDomain(c.environment) === targetShopDomain
+      )
+      if (matchedByDomain) return matchedByDomain
+
+      // Do not silently route an order tagged for a specific Shopify store to a different store
+      return null
+    }
+
+    if (this.integration) {
+      return this.integration
     }
 
     const [found] = await db
@@ -224,8 +248,7 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     returnTrackingNumber?: string,
     rawOrderPayload?: unknown
   ): Promise<void> {
-    // 1. Get credentials (in a real app, you might pass companyId down, or lookup via DB)
-    // To do this, we need companyId. Let's look it up via marketplaceOrderId if not provided
+    // 1. Resolve order row so we always target the exact Shopify store the order belongs to
     const [orderRow] = await db
       .select()
       .from(orders)
@@ -233,15 +256,18 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       .limit(1)
 
     if (!orderRow) {
-       console.warn(`[Shopify] Order ${marketplaceOrderId} not found in DB`)
-       return
+      const msg = `[Shopify] Order ${marketplaceOrderId} not found in DB`
+      console.error(msg)
+      throw new Error(msg)
     }
 
     const integration = await this.getIntegrationForOrder(orderRow)
 
     if (!integration || !integration.environment) {
-      console.warn(`[Shopify] No active credentials found for company ${orderRow.companyId}`)
-      return
+      const rawShop = (orderRow.rawPayload as any)?._shopDomain
+      const msg = `[Shopify] No active Shopify integration found for order ${marketplaceOrderId}${rawShop ? ` (shop: ${rawShop})` : ''}`
+      console.error(msg)
+      throw new Error(msg)
     }
 
     let shopUrl = integration.environment
@@ -256,20 +282,51 @@ export class ShopifyAdapter implements MarketplaceAdapter {
     }
 
     // Fetch fulfillment orders for the order
-    const foRes = await fetch(`${shopUrl}/admin/api/2024-01/orders/${marketplaceOrderId}/fulfillment_orders.json`, { headers })
+    const foRes = await fetch(`${shopUrl}/admin/api/2024-01/orders/${marketplaceOrderId}/fulfillment_orders.json`, {
+      headers,
+      cache: 'no-store',
+    })
     if (!foRes.ok) {
-       console.error(`[Shopify] Failed to fetch fulfillment orders for ${marketplaceOrderId}`)
-       return
+      const errText = await foRes.text().catch(() => '')
+      const msg = `[Shopify] Failed to fetch fulfillment orders for ${marketplaceOrderId} on ${shopUrl}: HTTP ${foRes.status} ${foRes.statusText}${errText ? ` - ${errText.slice(0, 300)}` : ''}`
+      console.error(msg)
+      throw new Error(msg)
     }
     const foData = await foRes.json()
     const fulfillmentOrders = foData.fulfillment_orders || []
     const openFulfillmentOrders = fulfillmentOrders.filter((fo: any) => fo.status === 'open' || fo.status === 'in_progress')
 
     if (openFulfillmentOrders.length === 0) {
-       console.log(`[Shopify] No open fulfillment orders found for order ${marketplaceOrderId}. It may already be fulfilled.`)
-       return
+      if (fulfillmentOrders.length > 0 && fulfillmentOrders.every((fo: any) => fo.status === 'closed')) {
+        console.log(`[Shopify] Order ${marketplaceOrderId} on ${shopUrl} is already fulfilled (all fulfillment orders closed).`)
+        return
+      }
+
+      if (fulfillmentOrders.length === 0) {
+        // Double-check order status on Shopify before deciding whether it is already fulfilled or blocked by missing permissions
+        const orderCheckRes = await fetch(
+          `${shopUrl}/admin/api/2024-01/orders/${marketplaceOrderId}.json?fields=id,fulfillment_status,cancelled_at`,
+          { headers, cache: 'no-store' }
+        )
+        if (orderCheckRes.ok) {
+          const orderCheckData = await orderCheckRes.json().catch(() => ({}))
+          if (orderCheckData?.order?.fulfillment_status === 'fulfilled') {
+            console.log(`[Shopify] Order ${marketplaceOrderId} on ${shopUrl} is already fulfilled.`)
+            return
+          }
+        }
+        const msg = `[Shopify] No fulfillment orders returned for ${marketplaceOrderId} on ${shopUrl} (order is not fulfilled).`
+        console.error(msg)
+        throw new Error(msg)
+      }
+
+      const statuses = fulfillmentOrders.map((fo: any) => `${fo.id}:${fo.status}`).join(', ')
+      const msg = `[Shopify] No open fulfillment orders for ${marketplaceOrderId} on ${shopUrl} (statuses: ${statuses}).`
+      console.error(msg)
+      throw new Error(msg)
     }
 
+    const fulfillmentErrors: string[] = []
     for (const fo of openFulfillmentOrders) {
       const fulfillmentPayload = {
         fulfillment: {
@@ -290,14 +347,18 @@ export class ShopifyAdapter implements MarketplaceAdapter {
       })
 
       if (!fulfillRes.ok) {
-         console.error(`[Shopify] Failed to fulfill order ${marketplaceOrderId} (FO: ${fo.id}): ${fulfillRes.statusText}`)
-         const errorText = await fulfillRes.text()
-         console.error(errorText)
-         // Don't throw immediately, try to fulfill others if there are multiple
+        const errorText = await fulfillRes.text().catch(() => '')
+        const errMsg = `FO ${fo.id}: HTTP ${fulfillRes.status} ${fulfillRes.statusText}${errorText ? ` - ${errorText.slice(0, 300)}` : ''}`
+        console.error(`[Shopify] Failed to fulfill order ${marketplaceOrderId} on ${shopUrl} (${errMsg})`)
+        fulfillmentErrors.push(errMsg)
       }
     }
-    
-    console.log(`[Shopify] Shipment confirmed for order ${marketplaceOrderId}`)
+
+    if (fulfillmentErrors.length > 0) {
+      throw new Error(`[Shopify] Failed to fulfill order ${marketplaceOrderId} on ${shopUrl}: ${fulfillmentErrors.join('; ')}`)
+    }
+
+    console.log(`[Shopify] Shipment confirmed for order ${marketplaceOrderId} on ${shopUrl}`)
   }
 
   async refundOrder(
