@@ -10,6 +10,16 @@ import Papa from 'papaparse'
 import { revalidatePath } from 'next/cache'
 import { after } from 'next/server'
 import { generateExcelBuffer, parseExcelBuffer, decodeExcelString, ExcelColumnDef } from '@/lib/excel'
+import {
+  buildStockListExcelBuffer,
+  buildStockListCsv,
+  parseStockListUploadRows,
+  type StockListPreviewItem,
+  type StockListPreviewResult,
+  type StockListInvalidRow,
+} from '@/lib/inventory-stock-list'
+
+export type { StockListPreviewItem, StockListPreviewResult, StockListInvalidRow }
 
 function formatMarketplaceLabel(mp: string): string {
   const map: Record<string, string> = {
@@ -167,6 +177,9 @@ async function fetchConsolidatedProductsWithMappings(companyId: string) {
   return productList.map(p => {
     const pMappings = mappingsByProduct.get(p.id) || []
     const uniqueMappedSkus = Array.from(new Set(pMappings.map(m => m.marketplaceSku).filter(Boolean)))
+    const uniqueMappedEans = Array.from(
+      new Set(pMappings.map(m => m.ean).filter((e): e is string => Boolean(e)))
+    )
     const marketplaces = Array.from(
       new Set(
         pMappings.map(m => {
@@ -181,6 +194,7 @@ async function fetchConsolidatedProductsWithMappings(companyId: string) {
     return {
       ...p,
       mappedSkusList: uniqueMappedSkus,
+      mappedEansList: uniqueMappedEans,
       mappedSkusJoined: uniqueMappedSkus.join(', '),
       marketplacesList: marketplaces,
       marketplacesJoined: marketplaces.join(', '),
@@ -567,6 +581,7 @@ export async function applyInventoryUpdatesAction(payload: {
   updatePurchasePrice?: boolean
   updateStock?: boolean
   updateStorageLocation?: boolean
+  syncToMarketplaces?: boolean
 }) {
   const auth = await requireAuth()
   const {
@@ -574,24 +589,37 @@ export async function applyInventoryUpdatesAction(payload: {
     updatePurchasePrice = true,
     updateStock = false,
     updateStorageLocation = false,
+    syncToMarketplaces = true,
   } = payload
 
   if (!items || items.length === 0) {
-    return { success: true, updatedCount: 0 }
+    return { success: true, updatedCount: 0, syncedStockCount: 0 }
   }
 
-  // Verify products belong to company
-  const productIds = items.map(i => i.productId)
-  const existingProducts = await db
-    .select({
-      id: products.id,
-      sku: products.sku,
-      currentStock: products.currentStock,
-      purchasePrice: products.purchasePrice,
-      storageLocation: products.storageLocation,
-    })
-    .from(products)
-    .where(and(eq(products.companyId, auth.activeCompanyId), inArray(products.id, productIds)))
+  // Verify products belong to company (chunked to support large bulk uploads safely)
+  const productIds = Array.from(new Set(items.map(i => i.productId)))
+  const existingProducts: {
+    id: string
+    sku: string
+    currentStock: string
+    purchasePrice: string | null
+    storageLocation: string | null
+  }[] = []
+
+  for (let i = 0; i < productIds.length; i += 1000) {
+    const chunkIds = productIds.slice(i, i + 1000)
+    const chunkRows = await db
+      .select({
+        id: products.id,
+        sku: products.sku,
+        currentStock: products.currentStock,
+        purchasePrice: products.purchasePrice,
+        storageLocation: products.storageLocation,
+      })
+      .from(products)
+      .where(and(eq(products.companyId, auth.activeCompanyId), inArray(products.id, chunkIds)))
+    existingProducts.push(...chunkRows)
+  }
 
   const existingMap = new Map(existingProducts.map(p => [p.id, p]))
   let updatedCount = 0
@@ -640,7 +668,7 @@ export async function applyInventoryUpdatesAction(payload: {
     }
   })
 
-  if (stockUpdatesForSync.length > 0) {
+  if (syncToMarketplaces && stockUpdatesForSync.length > 0) {
     const { pushUpdatesToMarketplaces } = await import('@/workers/product-sync')
     const runPush = async () => {
       try {
@@ -662,8 +690,91 @@ export async function applyInventoryUpdatesAction(payload: {
   return {
     success: true,
     updatedCount,
-    syncedStockCount: stockUpdatesForSync.length,
+    syncedStockCount: syncToMarketplaces ? stockUpdatesForSync.length : 0,
   }
+}
+
+// ─── 3b. Download Lean Stock List (Bestandsliste Excel & CSV) ─────────────────
+export async function downloadStockListAction(options: {
+  format: 'csv' | 'xlsx'
+  filter?: 'all' | 'in_stock' | 'out_of_stock' | 'ignored_placeholder'
+  productIds?: string[]
+}) {
+  const auth = await requireAuth()
+  const [allItems, maxStockThreshold] = await Promise.all([
+    fetchConsolidatedProductsWithMappings(auth.activeCompanyId),
+    getCompanyInventoryMaxStockThreshold(auth.activeCompanyId),
+  ])
+  let items = allItems
+
+  if (options.productIds && options.productIds.length > 0) {
+    const idSet = new Set(options.productIds)
+    items = items.filter(p => idSet.has(p.id))
+  } else if (options.filter === 'in_stock') {
+    items = items.filter(p => {
+      const s = Number(p.currentStock || 0)
+      return s > 0 && !isPlaceholderStock(s, maxStockThreshold)
+    })
+  } else if (options.filter === 'out_of_stock') {
+    items = items.filter(p => Number(p.currentStock || 0) <= 0)
+  } else if (options.filter === 'ignored_placeholder') {
+    items = items.filter(p => isPlaceholderStock(Number(p.currentStock || 0), maxStockThreshold))
+  }
+
+  const dateStr = new Date().toISOString().split('T')[0]
+
+  if (options.format === 'xlsx') {
+    const buf = buildStockListExcelBuffer(items)
+    return {
+      filename: `bestandsliste-${dateStr}.xlsx`,
+      base64: buf.toString('base64'),
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      count: items.length,
+    }
+  }
+
+  const csvWithBom = buildStockListCsv(items)
+  return {
+    filename: `bestandsliste-${dateStr}.csv`,
+    base64: Buffer.from(csvWithBom, 'utf8').toString('base64'),
+    mimeType: 'text/csv;charset=utf-8;',
+    count: items.length,
+  }
+}
+
+// ─── 3c. Parse & Preview Uploaded Stock List (Excel or CSV) ───────────────────
+export async function previewStockListUploadAction(payload: {
+  fileName: string
+  base64Content: string
+}): Promise<StockListPreviewResult> {
+  const auth = await requireAuth()
+  const rawBuffer = Buffer.from(payload.base64Content, 'base64')
+
+  const isXlsx =
+    payload.fileName.toLowerCase().endsWith('.xlsx') ||
+    (rawBuffer.length >= 4 && rawBuffer.readUInt32LE(0) === 0x04034b50)
+
+  let rawRows: Record<string, string>[] = []
+
+  if (isXlsx) {
+    rawRows = parseExcelBuffer(rawBuffer)
+  } else {
+    let csvText = rawBuffer.toString('utf8').replace(/^\uFEFF/, '')
+    if (csvText.includes('\uFFFD')) {
+      csvText = rawBuffer.toString('latin1').replace(/^\uFEFF/, '')
+    }
+    const parsed = Papa.parse<Record<string, string>>(csvText, {
+      header: true,
+      skipEmptyLines: true,
+    })
+    if (parsed.errors.length > 0 && parsed.data.length === 0) {
+      throw new Error('CSV Formatierungsfehler: ' + parsed.errors[0].message)
+    }
+    rawRows = parsed.data
+  }
+
+  const allProducts = await fetchConsolidatedProductsWithMappings(auth.activeCompanyId)
+  return parseStockListUploadRows(rawRows, allProducts)
 }
 
 // ─── 4. Export Laufende Inventur as Excel (.xlsx) or CSV (.csv) ───────────────

@@ -30,14 +30,18 @@ import {
   ExternalLink,
   SlidersHorizontal,
   EyeOff,
+  ArrowUpDown,
 } from 'lucide-react'
 import {
   downloadPurchasePriceTemplateAction,
   previewPurchasePriceUploadAction,
+  downloadStockListAction,
+  previewStockListUploadAction,
   applyInventoryUpdatesAction,
   exportInventoryAction,
   updateInventoryMaxStockThresholdAction,
   PurchasePricePreviewItem,
+  StockListPreviewResult,
 } from '@/app/actions/inventory'
 import { updateProductPurchasePriceInline, updateProductStockInline } from '@/app/actions/products'
 import { ProductsSubNav } from '../products-subnav'
@@ -417,6 +421,32 @@ export function InventoryClient({
   const [uploadAlsoUpdateStock, setUploadAlsoUpdateStock] = useState(false)
   const [uploadAlsoUpdateStorage, setUploadAlsoUpdateStorage] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // Stock List Download / Upload Modal (Bestandsliste)
+  const [showStockListModal, setShowStockListModal] = useState(false)
+  const [stockListFilter, setStockListFilter] = useState<
+    'all' | 'in_stock' | 'out_of_stock' | 'ignored_placeholder' | 'filtered' | 'selected'
+  >('all')
+  const [isDownloadingStockList, setIsDownloadingStockList] = useState<'xlsx' | 'csv' | null>(null)
+  const [isParsingStockUpload, setIsParsingStockUpload] = useState(false)
+  const [isApplyingStockUpload, setIsApplyingStockUpload] = useState(false)
+  const [stockUploadPreview, setStockUploadPreview] = useState<
+    (StockListPreviewResult & { fileName: string }) | null
+  >(null)
+  const [stockUploadSyncMarketplaces, setStockUploadSyncMarketplaces] = useState(true)
+  const [stockPreviewOnlyChanged, setStockPreviewOnlyChanged] = useState(true)
+  const stockFileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!showStockListModal) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isApplyingStockUpload) {
+        setShowStockListModal(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showStockListModal, isApplyingStockUpload])
 
   // Export states
   const [isExporting, setIsExporting] = useState<'xlsx' | 'csv' | null>(null)
@@ -995,6 +1025,148 @@ export function InventoryClient({
     }
   }
 
+  // Stock List Download / Upload Handlers (Bestandsliste)
+  const openStockListModal = () => {
+    if (
+      (stockListFilter === 'selected' && selectedIds.size === 0) ||
+      (stockListFilter === 'ignored_placeholder' &&
+        (maxStockThreshold === null || totalIgnoredCatalogCount === 0)) ||
+      (stockListFilter === 'filtered' && filteredProducts.length === products.length)
+    ) {
+      setStockListFilter('all')
+    }
+    setShowStockListModal(true)
+  }
+
+  const handleDownloadStockList = async (format: 'xlsx' | 'csv') => {
+    setIsDownloadingStockList(format)
+    try {
+      const actionOptions: Parameters<typeof downloadStockListAction>[0] = { format }
+      if (stockListFilter === 'selected' && selectedIds.size > 0) {
+        actionOptions.productIds = Array.from(selectedIds)
+      } else if (stockListFilter === 'filtered') {
+        actionOptions.productIds = filteredProducts.map(p => p.id)
+      } else if (
+        stockListFilter === 'all' ||
+        stockListFilter === 'in_stock' ||
+        stockListFilter === 'out_of_stock' ||
+        stockListFilter === 'ignored_placeholder'
+      ) {
+        actionOptions.filter = stockListFilter
+      }
+
+      const res = await downloadStockListAction(actionOptions)
+      triggerBase64Download(res.base64, res.filename, res.mimeType)
+      showToast(
+        `Bestandsliste mit ${res.count} SKUs als ${
+          format === 'xlsx' ? 'Excel (.xlsx)' : 'CSV (.csv)'
+        } heruntergeladen!`,
+        'success'
+      )
+    } catch (err: unknown) {
+      showToast(
+        err instanceof Error ? err.message : 'Fehler beim Herunterladen der Bestandsliste',
+        'error'
+      )
+    } finally {
+      setIsDownloadingStockList(null)
+    }
+  }
+
+  const handleStockFileSelect = async (file: File) => {
+    setIsParsingStockUpload(true)
+    setStockUploadPreview(null)
+    try {
+      const arrayBuf = await file.arrayBuffer()
+      const bytes = new Uint8Array(arrayBuf)
+      const chunks: string[] = []
+      const chunkSize = 0x8000
+      for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+        chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)))
+      }
+      const base64Content = btoa(chunks.join(''))
+
+      const preview = await previewStockListUploadAction({
+        fileName: file.name,
+        base64Content,
+      })
+
+      setStockUploadPreview({
+        fileName: file.name,
+        ...preview,
+      })
+      setStockPreviewOnlyChanged(preview.changedStockCount > 0)
+    } catch (err: unknown) {
+      showToast(
+        err instanceof Error ? err.message : 'Fehler beim Lesen der Bestandsliste',
+        'error'
+      )
+    } finally {
+      setIsParsingStockUpload(false)
+      if (stockFileInputRef.current) stockFileInputRef.current.value = ''
+    }
+  }
+
+  const handleApplyStockUpload = async () => {
+    if (!stockUploadPreview) return
+    const changedItems = stockUploadPreview.items.filter(
+      i => i.stockChanged && i.newStock !== null
+    )
+    if (changedItems.length === 0) {
+      showToast('Keine Bestandsänderungen zum Übernehmen vorhanden.', 'info')
+      return
+    }
+
+    setIsApplyingStockUpload(true)
+    try {
+      const itemsToApply = changedItems.map(i => ({
+        productId: i.productId,
+        currentStock: i.newStock,
+      }))
+
+      const res = await applyInventoryUpdatesAction({
+        items: itemsToApply,
+        updatePurchasePrice: false,
+        updateStock: true,
+        updateStorageLocation: false,
+        syncToMarketplaces: stockUploadSyncMarketplaces,
+      })
+
+      const appliedMap = new Map(itemsToApply.map(i => [i.productId, i.currentStock]))
+      setProducts(prev =>
+        prev.map(p => {
+          const nextStock = appliedMap.get(p.id)
+          if (nextStock === undefined || nextStock === null) return p
+          return { ...p, currentStock: nextStock }
+        })
+      )
+
+      showToast(
+        res.syncedStockCount > 0
+          ? `${res.updatedCount} Bestände erfolgreich aktualisiert — Marktplatz-Sync läuft im Hintergrund!`
+          : `${res.updatedCount} Bestände erfolgreich lokal aktualisiert!`,
+        'success'
+      )
+      setStockUploadPreview(null)
+      setShowStockListModal(false)
+      router.refresh()
+    } catch (err: unknown) {
+      showToast(
+        err instanceof Error ? err.message : 'Fehler beim Übernehmen der Bestandsliste',
+        'error'
+      )
+    } finally {
+      setIsApplyingStockUpload(false)
+    }
+  }
+
+  const displayedStockPreviewItems = useMemo(() => {
+    if (!stockUploadPreview) return []
+    return stockPreviewOnlyChanged
+      ? stockUploadPreview.items.filter(i => i.stockChanged)
+      : stockUploadPreview.items
+  }, [stockUploadPreview, stockPreviewOnlyChanged])
+
   const SortIndicator = ({ col }: { col: string }) => {
     if (sortColumn !== col) return <ChevronUp className="w-3.5 h-3.5 opacity-25" />
     return sortDirection === 'asc' ? (
@@ -1022,7 +1194,7 @@ export function InventoryClient({
               </span>
             </h1>
             <p className="text-slate-500 mt-1.5 font-medium text-sm">
-              Echtzeit-Bestandsbewertung über alle zusammengefassten SKUs, Pflege der Einkaufspreise (manuell oder per Vorlage) sowie Export als Excel und CSV.
+              Echtzeit-Bestandsbewertung über alle zusammengefassten SKUs, Pflege von Beständen und Einkaufspreisen (manuell oder per Vorlage) sowie Export als Excel und CSV.
             </p>
           </div>
 
@@ -1075,6 +1247,16 @@ export function InventoryClient({
               {maxStockThreshold !== null
                 ? `Platzhalter-Grenze: > ${maxStockThreshold.toLocaleString('de-DE')} Stk.`
                 : 'Platzhalter-Bestände ignorieren'}
+            </button>
+
+            <button
+              type="button"
+              onClick={openStockListModal}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold hover:bg-emerald-100 transition-colors border border-emerald-200 shadow-xs cursor-pointer whitespace-nowrap"
+              title="Schlanke Bestandsliste mit aktuellem Bestand herunterladen, bearbeiten und wieder hochladen"
+            >
+              <ArrowUpDown className="w-4 h-4" />
+              Bestandsliste (Download / Upload)
             </button>
 
             <button
@@ -2564,6 +2746,471 @@ export function InventoryClient({
                   Speichern
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 4: Bestandsliste (Download & Upload) */}
+      {showStockListModal && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="stock-list-modal-title"
+          onClick={() => {
+            if (!isApplyingStockUpload) setShowStockListModal(false)
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden border border-slate-200 animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-emerald-100 text-emerald-700 rounded-xl">
+                  <Package className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 id="stock-list-modal-title" className="text-xl font-extrabold text-slate-900">
+                    Bestandsliste (Download &amp; Upload)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Nur die Bestandsliste mit aktuellem Bestand herunterladen, Bestände anpassen und direkt wieder hochladen.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Schließen"
+                onClick={() => {
+                  if (!isApplyingStockUpload) setShowStockListModal(false)
+                }}
+                disabled={isApplyingStockUpload}
+                className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 overflow-y-auto space-y-6">
+              {/* Step 1: Download Lean Stock List */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div>
+                  <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full mb-1.5">
+                    Schritt 1
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Bestandsliste mit aktuellem Bestand herunterladen
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Schlanke Datei ohne Preise oder Bewertungen — enthält nur <strong>SKU</strong>, Titel, Farbe, Größe, EAN, Lagerort und den aktuellen <strong>Bestand</strong> zum direkten Bearbeiten.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="stock-list-scope-select"
+                      className="text-xs font-bold text-slate-700 whitespace-nowrap"
+                    >
+                      Umfang:
+                    </label>
+                    <select
+                      id="stock-list-scope-select"
+                      value={stockListFilter}
+                      onChange={e =>
+                        setStockListFilter(
+                          e.target.value as
+                            | 'all'
+                            | 'in_stock'
+                            | 'out_of_stock'
+                            | 'ignored_placeholder'
+                            | 'filtered'
+                            | 'selected'
+                        )
+                      }
+                      className="px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 outline-none cursor-pointer"
+                    >
+                      <option value="all">
+                        Alle zusammengefassten SKUs ({products.length})
+                      </option>
+                      <option value="in_stock">
+                        {maxStockThreshold !== null
+                          ? `Nur mit regulärem Bestand (1–${maxStockThreshold.toLocaleString('de-DE')})`
+                          : 'Nur SKUs mit Bestand > 0'}{' '}
+                        (
+                        {
+                          products.filter(
+                            p => p.currentStock > 0 && !isIgnoredPlaceholderStock(p.currentStock)
+                          ).length
+                        }
+                        )
+                      </option>
+                      <option value="out_of_stock">
+                        Nur SKUs ohne Bestand (0) ({products.filter(p => p.currentStock <= 0).length})
+                      </option>
+                      {maxStockThreshold !== null && totalIgnoredCatalogCount > 0 && (
+                        <option value="ignored_placeholder">
+                          Nur Platzhalter-Bestände (&gt; {maxStockThreshold.toLocaleString('de-DE')} Stk.) ({totalIgnoredCatalogCount})
+                        </option>
+                      )}
+                      {filteredProducts.length < products.length && (
+                        <option value="filtered">
+                          Aktuelle Filteransicht ({filteredProducts.length})
+                        </option>
+                      )}
+                      {selectedIds.size > 0 && (
+                        <option value="selected">
+                          Nur ausgewählte SKUs ({selectedIds.size})
+                        </option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadStockList('xlsx')}
+                      disabled={isDownloadingStockList !== null}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
+                    >
+                      {isDownloadingStockList === 'xlsx' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      Bestandsliste als Excel (.xlsx)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadStockList('csv')}
+                      disabled={isDownloadingStockList !== null}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-slate-900 border border-slate-300 text-xs font-bold hover:bg-slate-100 transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
+                    >
+                      {isDownloadingStockList === 'csv' ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                      Bestandsliste als CSV (.csv)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Step 2: Upload Edited Stock List */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4">
+                <div>
+                  <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-cyan-700 bg-cyan-100 px-2.5 py-0.5 rounded-full mb-1.5">
+                    Schritt 2
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Bearbeitete Bestandsliste wieder hochladen (.xlsx oder .csv)
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Lade deine geänderte Datei hoch. Es werden ausschließlich geänderte <strong>Bestände</strong> übernommen (Einkaufspreise und Lagerorte bleiben unverändert). Leere Zellen werden übersprungen.
+                  </p>
+                </div>
+
+                <input
+                  ref={stockFileInputRef}
+                  type="file"
+                  accept=".xlsx,.csv"
+                  onChange={e => {
+                    const file = e.target.files?.[0]
+                    if (file) handleStockFileSelect(file)
+                  }}
+                  className="hidden"
+                />
+
+                <div
+                  onDragOver={e => e.preventDefault()}
+                  onDrop={e => {
+                    e.preventDefault()
+                    const file = e.dataTransfer.files?.[0]
+                    if (file) handleStockFileSelect(file)
+                  }}
+                  onClick={() => stockFileInputRef.current?.click()}
+                  className="border-2 border-dashed border-emerald-300 hover:border-emerald-500 bg-white hover:bg-emerald-50/30 rounded-2xl p-6 text-center cursor-pointer transition-all"
+                >
+                  {isParsingStockUpload ? (
+                    <div className="flex flex-col items-center justify-center py-2">
+                      <Loader2 className="w-8 h-8 text-emerald-600 animate-spin mb-2" />
+                      <p className="text-sm font-bold text-slate-800">
+                        Bestandsliste wird analysiert...
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center">
+                      <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3">
+                        <Upload className="w-6 h-6" />
+                      </div>
+                      <p className="text-sm font-bold text-slate-900">
+                        Klicken zum Auswählen oder Bestandsliste hierher ziehen
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Unterstützt Excel (<strong>.xlsx</strong>) und CSV (<strong>.csv</strong>) • Zuordnung per SKU, Marktplatz-SKU oder EAN
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Stock Upload Preview */}
+                {stockUploadPreview && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4 animate-in fade-in">
+                    <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                      <div>
+                        <div className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>Datei geladen: {stockUploadPreview.fileName}</span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span>{stockUploadPreview.matchedCount} passende SKUs erkannt</span>
+                          <span>•</span>
+                          <strong className="text-emerald-700">
+                            {stockUploadPreview.changedStockCount} Bestandsänderung
+                            {stockUploadPreview.changedStockCount === 1 ? '' : 'en'}
+                          </strong>
+                          {stockUploadPreview.changedStockCount > 0 && (
+                            <>
+                              <span>•</span>
+                              <span
+                                className={`font-bold ${
+                                  stockUploadPreview.totalDelta > 0
+                                    ? 'text-emerald-700'
+                                    : stockUploadPreview.totalDelta < 0
+                                    ? 'text-rose-700'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                Netto-Differenz:{' '}
+                                {stockUploadPreview.totalDelta > 0 ? '+' : ''}
+                                {stockUploadPreview.totalDelta.toLocaleString('de-DE')} Stk.
+                              </span>
+                            </>
+                          )}
+                          <span>•</span>
+                          <span className="text-slate-500">
+                            Spalte: „{stockUploadPreview.usedColumnName}“
+                          </span>
+                        </p>
+                      </div>
+
+                      {stockUploadPreview.matchedCount > 0 && (
+                        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() => setStockPreviewOnlyChanged(true)}
+                            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                              stockPreviewOnlyChanged
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Nur Änderungen ({stockUploadPreview.changedStockCount})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStockPreviewOnlyChanged(false)}
+                            className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                              !stockPreviewOnlyChanged
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            Alle ({stockUploadPreview.matchedCount})
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Marketplace Sync Option */}
+                    {stockUploadPreview.changedStockCount > 0 && (
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1">
+                        <label className="flex items-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={stockUploadSyncMarketplaces}
+                            onChange={e => setStockUploadSyncMarketplaces(e.target.checked)}
+                            className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 bg-white cursor-pointer"
+                          />
+                          <span>
+                            Geänderte Bestände automatisch an verknüpfte Marktplätze synchronisieren ({stockUploadPreview.changedStockCount} SKUs)
+                          </span>
+                        </label>
+                        {!stockUploadSyncMarketplaces && (
+                          <p className="text-[11px] text-amber-700 pl-6 font-medium">
+                            Hinweis: Die Bestände werden nur lokal im System gespeichert und nicht sofort an Marktplätze gesendet.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Preview Table */}
+                    {displayedStockPreviewItems.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-slate-500 uppercase">
+                              <tr>
+                                <th className="px-3 py-2">SKU</th>
+                                <th className="px-3 py-2">Produkt / Variante</th>
+                                <th className="px-3 py-2 text-right">Aktuell</th>
+                                <th className="px-3 py-2 text-right">Neu</th>
+                                <th className="px-3 py-2 text-right">Diff.</th>
+                                <th className="px-3 py-2 text-center">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {displayedStockPreviewItems.slice(0, 200).map(item => (
+                                <tr key={item.productId} className="hover:bg-slate-50">
+                                  <td className="px-3 py-2 font-mono font-bold text-slate-900">
+                                    {item.sku}
+                                    {item.matchedVia !== 'main_sku' && (
+                                      <span className="block text-[10px] text-cyan-700 font-normal">
+                                        ({item.matchedVia === 'ean' ? 'via EAN' : 'via'}{' '}
+                                        {item.uploadedIdentifier})
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-700 max-w-[210px]">
+                                    <div className="truncate font-medium text-slate-900">
+                                      {item.title}
+                                    </div>
+                                    {(item.color || item.size) && (
+                                      <div className="text-[10px] text-slate-500 truncate">
+                                        {[item.color, item.size ? `Gr. ${item.size}` : null]
+                                          .filter(Boolean)
+                                          .join(' • ')}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-right text-slate-500 font-mono">
+                                    {item.oldStock.toLocaleString('de-DE')}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-bold text-slate-900 font-mono">
+                                    {item.newStock !== null
+                                      ? item.newStock.toLocaleString('de-DE')
+                                      : '—'}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono font-bold">
+                                    {item.stockChanged ? (
+                                      <span
+                                        className={
+                                          item.delta > 0 ? 'text-emerald-700' : 'text-rose-700'
+                                        }
+                                      >
+                                        {item.delta > 0 ? '+' : ''}
+                                        {item.delta.toLocaleString('de-DE')}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400">0</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 text-center">
+                                    {item.stockChanged ? (
+                                      <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full font-bold text-[10px] border border-emerald-200 whitespace-nowrap">
+                                        Wird aktualisiert
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400 text-[10px]">
+                                        {item.newStock === null ? 'Leer (übersprungen)' : 'Unverändert'}
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        {displayedStockPreviewItems.length > 200 && (
+                          <p className="text-[11px] text-slate-500">
+                            Es werden die ersten 200 von {displayedStockPreviewItems.length} Zeilen angezeigt — beim Speichern werden alle {stockUploadPreview.changedStockCount} Änderungen übernommen.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 text-center">
+                        Alle erkannten SKUs stimmen bereits mit dem aktuellen Bestand überein — keine Änderungen vorhanden.
+                      </div>
+                    )}
+
+                    {/* Warnings */}
+                    {stockUploadPreview.invalidStockRows.length > 0 && (
+                      <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">
+                        <strong>Ungültige Bestandswerte ({stockUploadPreview.invalidStockRows.length} übersprungen):</strong>{' '}
+                        <span className="font-mono">
+                          {stockUploadPreview.invalidStockRows
+                            .slice(0, 8)
+                            .map(r => `${r.identifier} („${r.rawValue}“)`)
+                            .join(', ')}
+                          {stockUploadPreview.invalidStockRows.length > 8 ? ' ...' : ''}
+                        </span>
+                        <span className="block text-[11px] text-rose-700 mt-0.5">
+                          Nur ganze Zahlen ≥ 0 sind als Bestand erlaubt.
+                        </span>
+                      </div>
+                    )}
+
+                    {stockUploadPreview.duplicateSkus.length > 0 && (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+                        <strong>Doppelte SKUs erkannt ({stockUploadPreview.duplicateSkus.length}):</strong>{' '}
+                        Es gilt jeweils die letzte Zeile für:{' '}
+                        <span className="font-mono">
+                          {stockUploadPreview.duplicateSkus.slice(0, 8).join(', ')}
+                          {stockUploadPreview.duplicateSkus.length > 8 ? ' ...' : ''}
+                        </span>
+                      </div>
+                    )}
+
+                    {stockUploadPreview.notFoundSkus.length > 0 && (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+                        <strong>Hinweis:</strong> {stockUploadPreview.notFoundSkus.length} SKU(s) aus der Datei wurden nicht im System gefunden:{' '}
+                        <span className="font-mono">
+                          {stockUploadPreview.notFoundSkus.slice(0, 10).join(', ')}
+                          {stockUploadPreview.notFoundSkus.length > 10 ? ' ...' : ''}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStockListModal(false)
+                  setStockUploadPreview(null)
+                }}
+                disabled={isApplyingStockUpload}
+                className="px-5 py-2.5 rounded-xl text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                Schließen
+              </button>
+              {stockUploadPreview && (
+                <button
+                  type="button"
+                  onClick={handleApplyStockUpload}
+                  disabled={isApplyingStockUpload || stockUploadPreview.changedStockCount === 0}
+                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 transition-all shadow-sm cursor-pointer"
+                >
+                  {isApplyingStockUpload ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  {stockUploadPreview.changedStockCount > 0
+                    ? `${stockUploadPreview.changedStockCount} Bestände jetzt übernehmen`
+                    : 'Keine Änderungen erkannt'}
+                </button>
+              )}
             </div>
           </div>
         </div>

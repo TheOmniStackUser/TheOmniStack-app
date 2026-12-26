@@ -24,6 +24,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ['ssh2', 'ssh2-sftp-client'],
   experimental: {
     serverActions: {
+      bodySizeLimit: '10mb',
       allowedOrigins: ['admin.shopify.com', '*.myshopify.com', '*.shopify.com', 'app.theomnistack.de', 'peroyork.de', '*.peroyork.de', 'tinyloaders.de', '*.tinyloaders.de']
     }
   },
